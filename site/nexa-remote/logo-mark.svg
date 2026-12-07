@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Nexa Remote">
+  <defs>
+    <linearGradient id="bg" x1="112" y1="40" x2="400" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1a2d54"/>
+      <stop offset="0.55" stop-color="#0b162c"/>
+      <stop offset="1" stop-color="#060b15"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="150" y1="380" x2="362" y2="132" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4fd8ff"/>
+      <stop offset="0.5" stop-color="#6d8dff"/>
+      <stop offset="1" stop-color="#b18cff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(392 88) rotate(135) scale(320)">
+      <stop offset="0" stop-color="#46d7ff" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#46d7ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sheen" x1="40" y1="20" x2="440" y2="500" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#glow)"/>
+  <path d="M150 380V132L362 380V132" fill="none" stroke="url(#beam)" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="114.5" fill="none" stroke="url(#sheen)" stroke-width="3"/>
+</svg>

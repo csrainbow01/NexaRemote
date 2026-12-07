@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0a1324">
+    <meta name="description" content="Privacy policy Nexa Remote: data yang diproses, tujuan, retensi, keamanan, dan hak pengguna.">
+    <title>Privacy policy — Nexa Remote</title>
+    <link rel="canonical" href="https://nexa-remote.cslink.web.id/privacy.html">
+    <link rel="alternate" hreflang="id" href="https://nexa-remote.cslink.web.id/privacy.html">
+    <link rel="alternate" hreflang="en" href="https://nexa-remote.cslink.web.id/en/privacy.html">
+    <link rel="alternate" hreflang="x-default" href="https://nexa-remote.cslink.web.id/privacy.html">
+    <link rel="icon" href="favicon.ico" sizes="any">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Lewati ke konten utama</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="index.html">
+          <img class="brand-mark" src="logo-mark.svg" alt="" width="34" height="34">
+          <span>Nexa Remote <small>by CSLINK</small></span>
+        </a>
+        <nav class="nav" aria-label="Navigasi utama">
+          <a href="index.html#fitur">Fitur</a>
+          <a href="index.html#keamanan">Keamanan</a>
+          <a href="index.html#open-source">Open source</a>
+          <a href="index.html#code-signing">Code signing</a>
+          <a href="privacy.html">Privasi</a>
+          <a class="lang-switch" href="en/privacy.html" hreflang="en" lang="en" aria-label="Switch to English">EN</a>
+          <a class="nav-github" href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="page-hero" aria-labelledby="privacy-title">
+        <div class="page-hero-inner">
+          <p class="eyebrow">Privasi · transparansi data</p>
+          <h1 id="privacy-title">Privacy policy</h1>
+          <p>Kebijakan privasi untuk aplikasi Windows Nexa Remote, server relay, dan situs unduhan ini. Kami menjelaskan data yang diproses, alasannya, dan batasannya.</p>
+          <p class="meta-line">Berlaku sejak 7 Desember 2026 · Bahasa Indonesia</p>
+        </div>
+      </section>
+
+      <div class="policy-page">
+        <article>
+          <div class="callout">
+            <strong>Ringkasan</strong>
+            <span>Nexa Remote tidak memakai analytics, iklan, atau menjual data. Server memproses data akun, perangkat, dan sesi untuk menyediakan layanan. Frame layar dan input direlay secara real-time dan dapat diakses oleh server; belum ada enkripsi end-to-end.</span>
+          </div>
+
+          <p lang="en"><strong>English summary.</strong> Nexa Remote does not use analytics, advertising, or sell data. The relay server processes account, device, and session metadata to provide the service. Screen frames and keyboard/mouse input are relayed in real time and are accessible to the server; end-to-end encryption is not implemented. Contact: <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> or <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.</p>
+
+          <h2>1. Pengendali dan cakupan</h2>
+          <p>Nexa Remote adalah proyek open source yang dikelola oleh <strong>csrainbow01</strong> dan tim CSLINK. Server relay publik yang digunakan aplikasi dioperasikan oleh CSLINK. Kebijakan ini berlaku untuk:</p>
+          <ul>
+            <li>aplikasi Windows Nexa Remote;</li>
+            <li>server relay dan API Nexa Remote yang dioperasikan untuk aplikasi ini;</li>
+            <li>situs unduhan <code>nexa-remote.cslink.web.id</code> dan halaman manifest di <code>cslink.web.id/nexa-remote</code>.</li>
+          </ul>
+          <p>Kebijakan ini tidak berlaku untuk situs, layanan, atau aplikasi pihak ketiga yang memiliki kebijakan privasi sendiri. Kontak privasi: <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> atau <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.</p>
+
+          <h2>2. Data yang kami proses</h2>
+          <h3>a. Akun dan autentikasi</h3>
+          <p>Jika Anda membuat akun, server memproses alamat email, hash kata sandi, dan data autentikasi yang diperlukan untuk login. Jika Anda memilih login Google, server menerima ID token dan alamat email terverifikasi dari Google. Kami tidak menyimpan kata sandi dalam bentuk teks biasa.</p>
+
+          <h3>b. Perangkat</h3>
+          <p>Saat perangkat didaftarkan, server menyimpan nama perangkat, fingerprint, public key ECDSA P-256, Support ID, waktu terakhir terlihat, dan status dukungan Remote Support. Private key perangkat dibuat di Windows CNG dan ditandai non-exportable; private key tidak dikirim ke server.</p>
+
+          <h3>c. Sesi dan izin</h3>
+          <p>Server menyimpan data sesi seperti ID perangkat Host dan Controller, status sesi, waktu permintaan/keputusan/berakhir, serta trusted-controller grant. Data ini digunakan untuk otorisasi, mencegah penyalahgunaan, dan menampilkan riwayat sesi yang relevan.</p>
+
+          <h3>d. Layar dan input</h3>
+          <p>Selama sesi berlangsung, frame layar dan pesan input keyboard/mouse dikirim melalui WebSocket TLS ke server lalu diteruskan ke perangkat lain. Kode relay tidak menyimpan frame atau input ke database. Namun, server relay tetap dapat mengakses konten tersebut saat diteruskan. Jangan menganggap sesi ini memiliki enkripsi end-to-end.</p>
+
+          <h3>e. Remote Support tanpa akun</h3>
+          <p>Alur Remote Support menggunakan Device ID dan kode verifikasi sementara. Server menyimpan hash kode, data perangkat, dan catatan sesi yang diperlukan untuk otorisasi. Alur ini tidak menambahkan perangkat ke akun pengguna.</p>
+
+          <h3>f. Pemeriksaan pembaruan</h3>
+          <p>Saat memeriksa pembaruan, aplikasi mengirim permintaan HTTPS ke <code>cslink.web.id/nexa-remote/latest.json</code> dan dapat mengunduh installer dari path rilis resmi. Permintaan ini tidak menyertakan token akun. Server web, CDN, dan penyedia infrastruktur dapat mencatat alamat IP, waktu, URL, dan metadata teknis permintaan untuk keamanan dan operasional.</p>
+
+          <h3>g. Situs web dan log</h3>
+          <p>Situs ini tidak memasang cookie analytics atau iklan. CSLINK dan Cloudflare sebagai penyedia hosting/CDN dapat memproses metadata teknis (misalnya alamat IP, user agent, dan waktu akses) serta cookie keamanan yang diperlukan untuk melindungi layanan, sesuai kebijakan penyedia masing-masing.</p>
+
+          <h3>h. Data lokal di komputer Anda</h3>
+          <p>Aplikasi menyimpan preferensi di <code>%LOCALAPPDATA%\NexaRemote\settings.json</code>, termasuk pilihan startup, folder unduhan, dan perilaku saat jendela ditutup. Token login hanya disimpan di memori selama aplikasi berjalan. Installer pembaruan yang diunduh disimpan di folder <code>%LOCALAPPDATA%\NexaRemote\Updates</code> sampai dijalankan atau dihapus.</p>
+
+          <h2>3. Tujuan dan dasar pemrosesan</h2>
+          <ul>
+            <li><strong>Menyediakan layanan:</strong> membuat akun, mendaftarkan perangkat, menghubungkan Host dan Controller, serta merelay layar dan input yang diminta pengguna.</li>
+            <li><strong>Keamanan:</strong> memverifikasi perangkat, menegakkan persetujuan Host, mencegah penyalahgunaan, dan membatasi laju permintaan.</li>
+            <li><strong>Pemeliharaan dan pembaruan:</strong> menyediakan manifest rilis dan installer yang dapat diverifikasi.</li>
+            <li><strong>Kepatuhan:</strong> menanggapi permintaan sah terkait data dan menjaga catatan yang diperlukan.</li>
+          </ul>
+          <p>Untuk pengguna di Indonesia, pemrosesan dilakukan dengan memperhatikan UU No. 27 Tahun 2022 tentang Pelindungan Data Pribadi. Untuk pengguna di yurisdiksi lain, kami berupaya menerapkan prinsip yang setara: minimalisasi data, transparansi, dan keamanan yang wajar.</p>
+
+          <h2>4. Yang tidak kami lakukan</h2>
+          <ul>
+            <li>Tidak menggunakan analytics, pelacakan iklan, atau profiling untuk pemasaran.</li>
+            <li>Tidak menjual, menyewakan, atau memperdagangkan data pribadi.</li>
+            <li>Tidak merekam layar atau input menjadi arsip permanen di server.</li>
+            <li>Tidak meminta kata sandi melalui email atau pesan langsung.</li>
+            <li>Tidak mengirim data ke sistem lain kecuali yang dijelaskan di kebijakan ini atau diminta oleh pengguna.</li>
+          </ul>
+
+          <h2>5. Berbagi data dan pihak ketiga</h2>
+          <p>Data dapat diproses oleh pihak berikut sebatas diperlukan untuk layanan:</p>
+          <ul>
+            <li><strong>CSLINK:</strong> mengoperasikan server relay, situs unduhan, dan infrastruktur terkait.</li>
+            <li><strong>Cloudflare:</strong> CDN, DNS, dan perlindungan lalu lintas untuk domain CSLINK.</li>
+            <li><strong>Google:</strong> hanya jika Anda memilih login Google; pemrosesan tunduk pada kebijakan Google.</li>
+            <li><strong>GitHub:</strong> hosting kode sumber, issue tracker, dan komunikasi proyek.</li>
+            <li><strong>Penyedia infrastruktur lain:</strong> jika diperlukan untuk hosting, keamanan, atau pemeliharaan, dengan akses terbatas.</li>
+          </ul>
+          <p>Kami dapat mengungkapkan data jika diwajibkan oleh hukum yang berlaku atau untuk melindungi hak, keamanan, dan integritas layanan.</p>
+
+          <h2>6. Retensi</h2>
+          <p>Data akun, perangkat, sesi, dan trusted-controller grant disimpan selama akun aktif atau selama diperlukan untuk menyediakan layanan dan menjaga keamanan. Data dapat dihapus atau dianonimkan ketika tidak lagi diperlukan. Log server dan CDN disimpan sesuai konfigurasi penyedia dan kebutuhan operasional; kami tidak menjamin periode retensi tertentu untuk log pihak ketiga.</p>
+          <p>Frame layar dan input tidak disimpan ke database oleh kode relay. Installer pembaruan lokal tetap berada di komputer Anda sampai dijalankan atau dihapus.</p>
+
+          <h2>7. Keamanan</h2>
+          <p>Kami menggunakan koneksi TLS, hash kata sandi, kode verifikasi berbasis hash, kunci perangkat ECDSA P-256 non-exportable, challenge bertanda tangan, dan pembatasan laju permintaan. Kendali input default mati dan hanya diteruskan setelah Host memberi izin. Izin dicabut otomatis saat sesi atau koneksi berakhir.</p>
+          <p>Meskipun demikian, tidak ada sistem yang sepenuhnya aman. Server relay dapat mengakses layar dan input selama sesi; belum ada E2EE. Jangan gunakan build ini untuk data sensitif, rahasia dagang, atau akses ke sistem yang sangat penting.</p>
+
+          <h2>8. Hak Anda</h2>
+          <p>Anda dapat meminta akses, koreksi, atau penghapusan data pribadi, serta menyampaikan keberatan terhadap pemrosesan tertentu. Penghapusan akun belum tersedia langsung di aplikasi. Sampaikan permintaan melalui email <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a>; jangan pernah mengirim kata sandi atau data sensitif melalui kanal publik.</p>
+          <p>Kami dapat meminta verifikasi kepemilikan akun sebelum memproses permintaan. Permintaan akan ditangani dalam waktu yang wajar sesuai kemampuan proyek open source ini.</p>
+
+          <h2>9. Anak-anak</h2>
+          <p>Nexa Remote bukan layanan yang ditujukan untuk anak-anak dan tidak dengan sengaja mengumpulkan data dari anak di bawah usia yang dipersyaratkan oleh hukum setempat. Jika Anda mengetahui adanya data anak yang diproses tanpa dasar yang sah, hubungi kami melalui kontak di atas.</p>
+
+          <h2>10. Perubahan kebijakan</h2>
+          <p>Kebijakan ini dapat diperbarui ketika fitur, infrastruktur, atau kewajiban hukum berubah. Versi terbaru selalu tersedia di halaman ini dengan tanggal berlaku yang diperbarui. Perubahan material akan diumumkan melalui repositori atau halaman rilis.</p>
+
+          <h2>11. Kontak</h2>
+          <p>Pertanyaan tentang privasi, permintaan data, atau laporan penyalahgunaan dapat disampaikan melalui email <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> atau <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. Untuk laporan yang mengandung data pribadi atau detail kerentanan, gunakan email dan jangan membuka issue publik.</p>
+          <p><a class="back-link" href="index.html">← Kembali ke beranda</a></p>
+        </article>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div>
+          <p class="footer-brand"><img src="logo-mark.svg" alt="" width="24" height="24"><span>Nexa Remote</span></p>
+          <p>Remote desktop open source untuk Windows. Dibuat dan dikelola oleh CSLINK.</p>
+        </div>
+        <nav class="footer-links" aria-label="Tautan footer">
+          <a href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Lisensi</a>
+          <a href="privacy.html">Privacy policy</a>
+          <a href="code-signing-policy.html">Code signing policy</a>
+          <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>
+          <a href="en/privacy.html" hreflang="en" lang="en">English</a>
+          <a href="https://cslink.web.id/" target="_blank" rel="noopener noreferrer">CSLINK</a>
+        </nav>
+      </div>
+      <p class="footer-note">
+        <span>© 2026 Nexa Remote · Apache-2.0</span>
+        <span>Tanpa cookie analytics · Data sesi dijelaskan di privacy policy.</span>
+      </p>
+    </footer>
+  </body>
+</html>

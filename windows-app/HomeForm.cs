@@ -1024,13 +1024,31 @@ internal sealed class HomeForm : Form
             }
 
             notice.Show(this);
-            using var socket = await accountApi.ConnectScreenAsync(
+            var socket = await accountApi.ConnectScreenAsync(
                 sessionId,
                 accountHostIdentity,
                 DeviceKeyRole.Host,
                 cancellation.Token);
+            using var connection = new HostShareConnection(socket);
+            notice.AttachConnection(connection);
+            using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+            var receiveTask = connection.ReceiveAsync(sessionCancellation.Token);
             notice.SetStatus("Terhubung · tutup jendela ini untuk menghentikan sesi.");
-            await ScreenFrameStreamer.StreamAsync(socket, notice, cancellation.Token);
+            try
+            {
+                await ScreenFrameStreamer.StreamAsync(connection, notice, sessionCancellation.Token);
+            }
+            finally
+            {
+                sessionCancellation.Cancel();
+                try
+                {
+                    await receiveTask;
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or WebSocketException)
+                {
+                }
+            }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -1396,7 +1414,7 @@ internal sealed class HomeForm : Form
         trayIcon = new NotifyIcon
         {
             ContextMenuStrip = menu,
-            Icon = SystemIcons.Application,
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
             Text = "Nexa Remote",
             Visible = true,
         };

@@ -3,66 +3,431 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#101a30">
-    <meta name="description" content="Nexa Remote untuk melihat layar komputer Windows dari jarak jauh dengan persetujuan Host.">
-    <title>Nexa Remote — Unduh</title>
-    <style>
-      :root { color-scheme: light; font-family: Inter, "Segoe UI", Arial, sans-serif; background: #f3f6fb; color: #17243b; }
-      * { box-sizing: border-box; }
-      body { margin: 0; }
-      header { padding: 22px max(24px, calc((100% - 1080px) / 2)); background: #101a30; color: #fff; }
-      header a { color: inherit; text-decoration: none; font-size: 19px; font-weight: 750; letter-spacing: -.03em; }
-      main { max-width: 1080px; margin: 0 auto; padding: 72px 24px 48px; }
-      .hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(260px, .7fr); gap: 48px; align-items: center; }
-      .eyebrow { color: #4769be; font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
-      h1 { margin: 12px 0 18px; font-size: clamp(38px, 6vw, 64px); line-height: 1.02; letter-spacing: -.055em; }
-      .lead { max-width: 610px; color: #5c6880; font-size: 18px; line-height: 1.7; }
-      .download-card, .info-card { padding: 26px; border: 1px solid #e0e6f0; border-radius: 20px; background: #fff; box-shadow: 0 16px 40px #17243b0d; }
-      .download-card h2, .info-card h2 { margin: 0 0 12px; font-size: 19px; }
-      .download-card p, .info-card p, li { color: #5c6880; line-height: 1.65; }
-      .download { display: block; margin-top: 20px; padding: 14px 18px; border-radius: 12px; background: #315ed0; color: #fff; text-align: center; text-decoration: none; font-weight: 750; }
-      .download[hidden] { display: none; }
-      .build { margin: 12px 0 0; font-size: 13px; text-align: center; }
-      .notes { margin-top: 12px; white-space: pre-wrap; font-size: 13px; }
-      .details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 42px; }
-      .warning { margin-top: 28px; padding: 16px 18px; border-left: 4px solid #e1a33a; border-radius: 8px; background: #fff8e9; color: #705522; line-height: 1.6; }
-      footer { padding: 22px 24px; color: #7a8497; text-align: center; font-size: 13px; }
-      @media (max-width: 760px) { .hero, .details { grid-template-columns: 1fr; } main { padding-top: 44px; } }
-    </style>
+    <meta name="theme-color" content="#0a1324">
+    <meta name="description" content="Nexa Remote adalah remote desktop open source untuk Windows dengan persetujuan Host dan kendali keyboard/mouse yang bisa dicabut.">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Nexa Remote — Remote desktop open source untuk Windows">
+    <meta property="og:description" content="Lihat layar dan kendalikan komputer Windows hanya setelah Host memberi izin. Open source, Apache-2.0, tanpa analytics.">
+    <meta property="og:url" content="https://nexa-remote.cslink.web.id/">
+    <meta property="og:image" content="https://nexa-remote.cslink.web.id/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:locale" content="id_ID">
+    <meta property="og:locale:alternate" content="en_US">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>Nexa Remote — Remote desktop open source untuk Windows</title>
+    <link rel="canonical" href="https://nexa-remote.cslink.web.id/">
+    <link rel="alternate" hreflang="id" href="https://nexa-remote.cslink.web.id/">
+    <link rel="alternate" hreflang="en" href="https://nexa-remote.cslink.web.id/en/">
+    <link rel="alternate" hreflang="x-default" href="https://nexa-remote.cslink.web.id/">
+    <link rel="icon" href="favicon.ico" sizes="any">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="stylesheet" href="styles.css">
   </head>
   <body>
-    <header><a href="/">CSLINK <span aria-hidden="true">/</span> Nexa Remote</a></header>
-    <main>
-      <section class="hero">
-        <div>
-          <div class="eyebrow">Remote access for Windows</div>
-          <h1>Lihat layar dari jarak jauh.</h1>
-          <p class="lead">Nexa Remote membantu Anda melihat layar komputer Windows lain setelah Host menyetujui sesi. Satu aplikasi dapat digunakan sebagai Host maupun Controller.</p>
+    <a class="skip-link" href="#main">Lewati ke konten utama</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="./">
+          <img class="brand-mark" src="logo-mark.svg" alt="" width="34" height="34">
+          <span>Nexa Remote <small>by CSLINK</small></span>
+        </a>
+        <nav class="nav" aria-label="Navigasi utama">
+          <a href="#fitur">Fitur</a>
+          <a href="#keamanan">Keamanan</a>
+          <a href="#open-source">Open source</a>
+          <a href="#code-signing">Code signing</a>
+          <a href="privacy.html">Privasi</a>
+          <a class="lang-switch" href="en/index.html" hreflang="en" lang="en" aria-label="Switch to English">EN</a>
+          <a class="nav-github" href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-inner">
+          <div>
+            <p class="eyebrow">Open source · Apache-2.0 · Windows 10/11</p>
+            <h1 id="hero-title">Remote desktop yang meminta izin, bukan mengambil alih.</h1>
+            <p class="lead">Nexa Remote membantu Anda melihat layar komputer Windows lain, lalu mengaktifkan kendali keyboard dan mouse hanya saat Host memberikan izin. Setiap sesi eksplisit, bisa dicabut, dan kode sumbernya terbuka untuk diperiksa.</p>
+            <div class="hero-actions">
+              <a class="button primary" href="#unduh">Unduh build terbaru <span aria-hidden="true">↓</span></a>
+              <a class="button ghost" href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">Lihat kode sumber</a>
+            </div>
+            <ul class="hero-points">
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                Kendali default mati
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                Izin per sesi
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                Tanpa analytics
+              </li>
+            </ul>
+          </div>
+
+          <aside class="download-card" id="unduh" aria-labelledby="download-title">
+            <div class="card-topline">
+              <span>Rilis Windows</span>
+              <span class="badge">Belum ditandatangani</span>
+            </div>
+            <h2 id="download-title">Unduh Nexa Remote</h2>
+            <p id="updateStatus" role="status">Memeriksa versi terbaru…</p>
+            <a class="download" id="downloadLink" href="#" hidden>Unduh installer <span aria-hidden="true">↓</span></a>
+            <dl class="release-meta">
+              <div>
+                <dt>Versi</dt>
+                <dd id="versionValue">—</dd>
+              </div>
+              <div>
+                <dt>Build</dt>
+                <dd id="buildNumber">—</dd>
+              </div>
+              <div>
+                <dt>Tanggal</dt>
+                <dd id="publishedAt">—</dd>
+              </div>
+            </dl>
+            <div class="hash-block">
+              <span>SHA-256 installer</span>
+              <code id="sha256">—</code>
+              <button id="copyHash" type="button" hidden>Salin</button>
+            </div>
+            <p class="release-notes" id="releaseNotes"></p>
+            <p class="fineprint">Updater memeriksa manifest HTTPS dan SHA-256 sebelum membuka installer. Build saat ini belum ditandatangani Authenticode; <a href="#code-signing">lihat code signing policy</a>.</p>
+          </aside>
         </div>
-        <aside class="download-card">
-          <h2>Unduh untuk Windows</h2>
-          <p id="updateStatus" role="status">Memeriksa versi terbaru…</p>
-          <a class="download" id="downloadLink" href="#" hidden>Unduh installer</a>
-          <p class="build" id="buildNumber"></p>
-          <p class="notes" id="releaseNotes"></p>
-        </aside>
       </section>
-      <section class="details">
-        <article class="info-card">
-          <h2>Persetujuan Host</h2>
-          <p>Sesi layar akun memerlukan persetujuan di komputer Host. Controller tepercaya dapat disetujui otomatis sampai izinnya dicabut dari pengaturan keamanan Host.</p>
-        </article>
-        <article class="info-card">
-          <h2>Status fitur</h2>
-          <p>Nexa Remote masih dalam tahap pengembangan. Kendali keyboard/mouse, audio, transfer file, P2P, dan enkripsi end-to-end belum tersedia.</p>
-        </article>
+
+      <section class="trust-strip" aria-label="Prinsip utama Nexa Remote">
+        <div>
+          <strong>100%</strong>
+          <span>kode sumber terbuka</span>
+        </div>
+        <div>
+          <strong>Default OFF</strong>
+          <span>kendali harus diizinkan Host</span>
+        </div>
+        <div>
+          <strong>Per sesi</strong>
+          <span>izin berakhir bersama sesi</span>
+        </div>
+        <div>
+          <strong>0</strong>
+          <span>analytics dan telemetry</span>
+        </div>
       </section>
-      <p class="warning">Installer saat ini tidak ditandatangani dengan sertifikat Authenticode. Windows dapat menampilkan peringatan penerbit tidak dikenal. Pastikan Anda mengunduhnya dari cslink.web.id.</p>
+
+      <section class="section" id="fitur" aria-labelledby="fitur-title">
+        <div class="section-inner">
+          <div class="section-head">
+            <p class="eyebrow">Fitur</p>
+            <h2 id="fitur-title">Remote desktop yang bisa Anda audit.</h2>
+            <p>Dibangun untuk sesi bantuan yang eksplisit: Host melihat siapa yang terhubung, apa yang diizinkan, dan kapan harus berhenti.</p>
+          </div>
+          <div class="feature-grid">
+            <article class="feature-card">
+              <div class="icon" aria-hidden="true">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+              </div>
+              <h3>Layar real-time</h3>
+              <p>Streaming layar utama melalui WebSocket TLS, dengan mode Fit dan 100% untuk membaca detail.</p>
+            </article>
+            <article class="feature-card">
+              <div class="icon" aria-hidden="true">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7 17 2.6-7.4L21 11z"/></svg>
+              </div>
+              <h3>Kendali berizin</h3>
+              <p>Keyboard dan mouse hanya aktif setelah Host menekan <strong>Izinkan kendali</strong>. Default mati dan bisa dicabut kapan saja.</p>
+            </article>
+            <article class="feature-card">
+              <div class="icon" aria-hidden="true">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              </div>
+              <h3>Persetujuan per sesi</h3>
+              <p>Setiap permintaan sesi akun harus disetujui Host. Trusted Controller hanya mempercepat persetujuan tampilan, bukan kendali input.</p>
+            </article>
+            <article class="feature-card">
+              <div class="icon" aria-hidden="true">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 4l3 3M15 6l3 3"/></svg>
+              </div>
+              <h3>Remote Support tanpa akun</h3>
+              <p>Host membagikan Device ID 9 digit dan kode sementara. Controller dapat membantu tanpa membuat akun.</p>
+            </article>
+            <article class="feature-card">
+              <div class="icon" aria-hidden="true">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11a3 3 0 0 0-3 3c0 2.5-1 4-1 4"/><path d="M15 14a3 3 0 0 0-3-3"/><path d="M8 8.5A6 6 0 0 1 18 14c0 2-.5 3.5-1 4.5"/><path d="M6 11a8 8 0 0 1 12-2.5"/><path d="M5 15c.5-1.5 1-2.5 1-4a6 6 0 0 1 2-4.5"/></svg>
+              </div>
+              <h3>Identitas perangkat</h3>
+              <p>Kunci ECDSA P-256 non-exportable dan challenge bertanda tangan memverifikasi setiap perangkat yang terdaftar.</p>
+            </article>
+            <article class="feature-card">
+              <div class="icon" aria-hidden="true">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              </div>
+              <h3>Update terverifikasi</h3>
+              <p>Aplikasi memeriksa manifest HTTPS dan SHA-256 installer. Update tidak pernah dipasang diam-diam.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="cara-kerja" aria-labelledby="cara-kerja-title" style="padding-top:0">
+        <div class="section-inner">
+          <div class="section-head">
+            <p class="eyebrow">Cara kerja</p>
+            <h2 id="cara-kerja-title">Tiga langkah, satu keputusan di tangan Host.</h2>
+            <p>Tidak ada akses latar belakang. Sesi dimulai dari permintaan yang terlihat, lalu kendali tetap opsional.</p>
+          </div>
+          <ol class="steps">
+            <li>
+              <span class="step-number">01</span>
+              <h3>Host membuka sesi</h3>
+              <p>Masuk akun atau buka Remote Support, lalu bagikan Device ID dan kode sementara. Layar belum dapat diakses sebelum sesi disetujui.</p>
+            </li>
+            <li>
+              <span class="step-number">02</span>
+              <h3>Controller terhubung</h3>
+              <p>Controller memasukkan Device ID dan kode, atau memilih perangkat dari akun yang sama. Host menyetujui permintaan tampilan.</p>
+            </li>
+            <li>
+              <span class="step-number">03</span>
+              <h3>Kendali hanya jika diizinkan</h3>
+              <p>Host menekan <strong>Izinkan kendali</strong> saat input benar-benar diperlukan. Izin berakhir saat dicabut, koneksi putus, atau sesi selesai.</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="section security" id="keamanan" aria-labelledby="keamanan-title">
+        <div class="section-inner">
+          <div class="section-head">
+            <p class="eyebrow">Model keamanan</p>
+            <h2 id="keamanan-title">Kendali tetap di tangan Host.</h2>
+            <p>Kami memisahkan izin melihat layar dari izin mengirim input. Status tepercaya tidak pernah berarti kendali penuh.</p>
+          </div>
+          <div class="security-grid">
+            <article class="security-card">
+              <h3>Izin eksplisit, bukan implisit</h3>
+              <p>Controller tepercaya hanya dapat menyetujui otomatis sesi tampilan. Keyboard dan mouse tetap memerlukan grant terpisah dari Host pada setiap sesi.</p>
+            </article>
+            <article class="security-card">
+              <h3>Otomatis dilepas</h3>
+              <p>Saat izin dicabut, koneksi terputus, atau sesi berakhir, Host melepaskan tombol dan kunci yang masih tertahan agar input tidak tersangkut.</p>
+            </article>
+            <article class="security-card">
+              <h3>Relay yang transparan</h3>
+              <p>TLS melindungi perjalanan data, tetapi server relay dapat mengakses frame layar dan input. Enkripsi end-to-end belum tersedia.</p>
+            </article>
+            <article class="security-card">
+              <h3>Batasan yang jelas</h3>
+              <p>Input tidak menjangkau jendela elevated atau UAC secure desktop. Karakter keyboard dapat berbeda jika layout kedua komputer tidak sama. Audio dan transfer file belum ada.</p>
+            </article>
+          </div>
+          <p class="security-note">Build ini adalah prototipe. Jangan gunakan untuk data sensitif atau membuka akses ke Internet tanpa meninjau kode sumber dan menjalankan server sendiri.</p>
+        </div>
+      </section>
+
+      <section class="section" id="open-source" aria-labelledby="open-source-title" style="padding-bottom:0">
+        <div class="open-source" style="padding:0">
+          <div class="os-card">
+            <div>
+              <p class="eyebrow">Open source</p>
+              <h2 id="open-source-title">Kode yang bisa diperiksa, dibangun ulang, dan diaudit.</h2>
+              <p>Nexa Remote dirilis di bawah Apache License 2.0. Tidak ada komponen proprietary yang disembunyikan. Repositori publik memuat aplikasi Windows, server relay, skrip build, dan riwayat perubahan.</p>
+              <div class="actions">
+                <a class="button primary" href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">Repositori GitHub</a>
+                <a class="button outline" href="https://github.com/csrainbow01/NexaRemote#build" target="_blank" rel="noopener noreferrer">Panduan build</a>
+                <a class="button outline" href="https://github.com/csrainbow01/NexaRemote/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Lisensi Apache-2.0</a>
+              </div>
+            </div>
+            <div class="os-facts">
+              <dl>
+                <div>
+                  <dt>Repositori</dt>
+                  <dd>github.com/csrainbow01/NexaRemote</dd>
+                </div>
+                <div>
+                  <dt>Lisensi</dt>
+                  <dd>Apache License 2.0</dd>
+                </div>
+                <div>
+                  <dt>Stack</dt>
+                  <dd>.NET 10 · Windows Forms · ASP.NET Core</dd>
+                </div>
+                <div>
+                  <dt>Platform</dt>
+                  <dd>Windows 10/11 x64</dd>
+                </div>
+                <div>
+                  <dt>Code signing</dt>
+                  <dd>Dalam persiapan untuk SignPath Foundation</dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="policy-section" id="code-signing" aria-labelledby="code-signing-title" style="padding-top:88px">
+        <div class="policy-wrap">
+          <p class="eyebrow">Authenticode</p>
+          <h2 id="code-signing-title">Code signing policy</h2>
+          <p class="policy-intro">Integritas rilis adalah bagian dari kepercayaan. Kebijakan ini menjelaskan siapa yang membangun, meninjau, dan menyetujui artefak Nexa Remote sebelum ditandatangani.</p>
+          <p class="signpath-phrase">Free code signing provided by SignPath.io, certificate by SignPath Foundation.</p>
+          <div class="policy-top">
+            <article class="policy-card">
+              <h3>Status saat ini</h3>
+              <p>Build publik terbaru adalah build 4 dan belum ditandatangani Authenticode. Nexa Remote menyiapkan pengajuan ke SignPath Foundation; setelah disetujui, rilis berikutnya akan ditandatangani dan publisher akan tampil sebagai SignPath Foundation.</p>
+              <p><a href="code-signing-policy.html">Baca code signing policy lengkap →</a></p>
+            </article>
+            <article class="policy-card">
+              <h3>Peran dan anggota</h3>
+              <ul class="roles">
+                <li>
+                  <strong>Authors / Committers</strong>
+                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — pemilik repositori</span>
+                </li>
+                <li>
+                  <strong>Reviewers</strong>
+                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — meninjau perubahan sebelum rilis</span>
+                </li>
+                <li>
+                  <strong>Approvers</strong>
+                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — menyetujui setiap permintaan signing</span>
+                </li>
+              </ul>
+            </article>
+          </div>
+          <div class="verify-box">
+            <h3>Cara memverifikasi unduhan</h3>
+            <ol>
+              <li>Unduh installer dari halaman ini atau manifest resmi <code>latest.json</code>.</li>
+              <li>Cocokkan SHA-256 installer dengan nilai di manifest.</li>
+              <li>Setelah signing tersedia, periksa tanda tangan Authenticode dan pastikan publisher adalah SignPath Foundation.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section class="privacy" id="privasi" aria-labelledby="privasi-title">
+        <div class="privacy-inner">
+          <div>
+            <p class="eyebrow" style="color:#2f5fd0">Privasi</p>
+            <h2 id="privasi-title">Tanpa analytics. Data sesi tetap transparan.</h2>
+            <p>Nexa Remote tidak mengumpulkan analytics, tidak menampilkan iklan, dan tidak menjual data. Untuk menyediakan layanan, server memproses data akun, perangkat, serta merelay layar dan input selama sesi berlangsung.</p>
+            <ul class="check-list">
+              <li>Tidak ada analytics, iklan, atau penjualan data.</li>
+              <li>Token login hanya disimpan di memori; kunci perangkat tidak dapat diekspor.</li>
+              <li>Frame layar dan input melewati server dan dapat diakses server; belum ada E2EE.</li>
+              <li>Pengaturan lokal disimpan di folder aplikasi pengguna, bukan di server.</li>
+            </ul>
+            <a class="text-link" href="privacy.html">Baca privacy policy lengkap →</a>
+          </div>
+          <aside class="privacy-card">
+            <h3>Yang diproses server</h3>
+            <ul>
+              <li>Email akun, hash kata sandi, dan email Google jika Anda memilih login Google.</li>
+              <li>Nama perangkat, fingerprint, public key, Support ID, dan status terakhir terlihat.</li>
+              <li>Data sesi: perangkat Host/Controller, status, waktu, dan trusted-controller grant.</li>
+              <li>Relay real-time frame layar dan input keyboard/mouse selama sesi aktif.</li>
+              <li>Permintaan update ke <code>cslink.web.id</code> untuk membaca manifest rilis.</li>
+            </ul>
+          </aside>
+        </div>
+      </section>
+
+      <section class="section" id="faq" aria-labelledby="faq-title" style="padding-top:0">
+        <div class="section-inner">
+          <div class="section-head">
+            <p class="eyebrow">FAQ</p>
+            <h2 id="faq-title">Pertanyaan yang sering diajukan.</h2>
+            <p>Batasan dan keamanan dijelaskan apa adanya, termasuk hal yang belum tersedia.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>Apakah kendali keyboard/mouse langsung aktif?</summary>
+              <p>Tidak. Kendali default mati. Host harus menekan <strong>Izinkan kendali</strong> di jendela berbagi, dan izin berakhir saat dicabut, koneksi terputus, atau sesi selesai.</p>
+            </details>
+            <details>
+              <summary>Apakah Nexa Remote gratis?</summary>
+              <p>Aplikasi dan kode sumbernya gratis di bawah Apache-2.0. Server publik dioperasikan untuk pengembangan. Untuk penggunaan serius atau data sensitif, jalankan server Anda sendiri dan tinjau kode sumbernya.</p>
+            </details>
+            <details>
+              <summary>Apakah layar dienkripsi end-to-end?</summary>
+              <p>Belum. Koneksi dilindungi TLS, tetapi server relay dapat mengakses frame layar dan input. Jangan gunakan build ini untuk data yang tidak boleh dilihat oleh operator server.</p>
+            </details>
+            <details>
+              <summary>Apakah bisa mengontrol jendela administrator atau UAC?</summary>
+              <p>Tidak. Input jarak jauh tidak dapat menjangkau jendela elevated atau UAC secure desktop. Ini batasan keamanan Windows yang disengaja.</p>
+            </details>
+            <details>
+              <summary>Apakah ada audio, transfer file, atau P2P?</summary>
+              <p>Belum. Fokus saat ini adalah melihat layar dan kendali keyboard/mouse. Fitur tersebut baru akan ditambahkan setelah alur otorisasi dan keamanannya selesai.</p>
+            </details>
+            <details>
+              <summary>Platform apa yang didukung?</summary>
+              <p>Windows 10/11 x64. Satu aplikasi dapat berperan sebagai Host maupun Controller. Dukungan Android masih ditunda.</p>
+            </details>
+            <details>
+              <summary>Mengapa Windows menampilkan peringatan publisher tidak dikenal?</summary>
+              <p>Build saat ini belum ditandatangani Authenticode. Kami sedang menyiapkan pengajuan code signing melalui SignPath Foundation. Selalu verifikasi SHA-256 installer terhadap manifest resmi.</p>
+            </details>
+            <details>
+              <summary>Di mana kode sumber dan tempat melaporkan masalah?</summary>
+              <p>Kode sumber tersedia di <a href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">github.com/csrainbow01/NexaRemote</a>. Laporkan bug atau permintaan fitur melalui GitHub Issues agar dapat ditinjau publik.</p>
+            </details>
+          </div>
+        </div>
+      </section>
     </main>
-    <footer>CSLINK · Nexa Remote</footer>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div>
+          <p class="footer-brand"><img src="logo-mark.svg" alt="" width="24" height="24"><span>Nexa Remote</span></p>
+          <p>Remote desktop open source untuk Windows. Dibuat dan dikelola oleh CSLINK.</p>
+        </div>
+        <nav class="footer-links" aria-label="Tautan footer">
+          <a href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Lisensi</a>
+          <a href="privacy.html">Privacy policy</a>
+          <a href="code-signing-policy.html">Code signing policy</a>
+          <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>
+          <a href="en/index.html" hreflang="en" lang="en">English</a>
+          <a href="https://cslink.web.id/" target="_blank" rel="noopener noreferrer">CSLINK</a>
+        </nav>
+      </div>
+      <p class="footer-note">
+        <span>© 2026 Nexa Remote · Apache-2.0</span>
+        <span>Tanpa cookie analytics · <span id="footerBuild">Build terbaru</span></span>
+      </p>
+    </footer>
+
     <script>
       const status = document.getElementById("updateStatus");
       const link = document.getElementById("downloadLink");
+      const copyButton = document.getElementById("copyHash");
+      const hashValue = document.getElementById("sha256");
+
+      function formatDate(value) {
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return "—";
+        return date.toLocaleDateString("id-ID", {
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+          timeZone: "UTC"
+        });
+      }
+
       fetch("./latest.json", { cache: "no-store" })
         .then((response) => {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -70,17 +435,39 @@
         })
         .then((release) => {
           const url = new URL(release.downloadUrl, window.location.href);
-          if (url.origin !== window.location.origin || !url.pathname.startsWith("/nexa-remote/releases/")) {
-            throw new Error("Lokasi installer tidak valid.");
+          const expectedName = `NexaRemoteSetup-build-${release.buildNumber}.exe`;
+          const validHash = typeof release.sha256 === "string" && /^[a-f0-9]{64}$/i.test(release.sha256);
+          if (
+            url.origin !== "https://cslink.web.id" ||
+            url.pathname !== `/nexa-remote/releases/${expectedName}` ||
+            !validHash
+          ) {
+            throw new Error("Lokasi atau hash installer tidak valid.");
           }
-          status.textContent = `Versi ${release.version}`;
+
+          status.textContent = `Build ${release.buildNumber} siap diunduh`;
           link.href = url.href;
           link.hidden = false;
-          document.getElementById("buildNumber").textContent = `Build ${release.buildNumber}`;
+          document.getElementById("versionValue").textContent = release.version;
+          document.getElementById("buildNumber").textContent = String(release.buildNumber);
+          document.getElementById("publishedAt").textContent = formatDate(release.publishedAtUtc);
+          hashValue.textContent = release.sha256.toLowerCase();
           document.getElementById("releaseNotes").textContent = release.releaseNotes;
+          document.getElementById("footerBuild").textContent = `Build ${release.buildNumber}`;
+          copyButton.hidden = false;
+          copyButton.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(release.sha256.toLowerCase());
+              copyButton.textContent = "Tersalin";
+              window.setTimeout(() => { copyButton.textContent = "Salin"; }, 1800);
+            } catch {
+              copyButton.textContent = "Salin manual";
+            }
+          });
         })
         .catch(() => {
           status.textContent = "Informasi unduhan belum tersedia. Silakan coba lagi nanti.";
+          hashValue.textContent = "Tidak tersedia";
         });
     </script>
   </body>

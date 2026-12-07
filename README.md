@@ -1,6 +1,28 @@
 # Nexa Remote
 
+<p align="center"><img src="site/nexa-remote/logo-lockup.svg" alt="Nexa Remote" width="480"></p>
+
 Nexa Remote is a Windows-to-Windows prototype. One Windows app acts as both Host and Controller. Run a copy on each computer and sign both copies in to the same account.
+
+## Open source, privacy, and code signing
+
+- Source code: [github.com/csrainbow01/NexaRemote](https://github.com/csrainbow01/NexaRemote)
+- License: [Apache License 2.0](./LICENSE)
+- Homepage: [nexa-remote.cslink.web.id](https://nexa-remote.cslink.web.id/) (Indonesian) · [English](https://nexa-remote.cslink.web.id/en/)
+- Privacy policy: [PRIVACY.md](./PRIVACY.md) · [live policy, ID](https://nexa-remote.cslink.web.id/privacy.html) · [live policy, EN](https://nexa-remote.cslink.web.id/en/privacy.html)
+- Code signing policy: [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md) · [live policy, ID](https://nexa-remote.cslink.web.id/code-signing-policy.html) · [live policy, EN](https://nexa-remote.cslink.web.id/en/code-signing-policy.html)
+
+The project is preparing a free code signing application to [SignPath Foundation](https://signpath.org/). Build 4 is still unsigned; after approval, future release installers will be signed with a certificate issued to SignPath Foundation and the published SHA-256 will be calculated from the final signed artifact.
+
+## Brand assets
+
+- `site/nexa-remote/logo-mark.svg` — app mark used by the site header, footer, favicon, and social image.
+- `site/nexa-remote/logo-lockup.svg` — horizontal lockup used in this README and for project branding.
+- `windows-app/Assets/NexaRemote.ico` — multi-size Windows icon embedded in the app and installer.
+- `windows-app/Assets/wizard-large.png` and `wizard-small.png` — Inno Setup wizard artwork.
+- `windows-app/Languages/Indonesian.isl` — Indonesian installer translations from the Inno Setup project; the setup wizard offers both English and Indonesian and follows the Windows UI language.
+
+The same mark drives the favicon, Open Graph image, application icon, tray icon, and installer icon. The published build 4 installer was packaged before this branding pass, so it still uses the previous icon; the new logo will appear in the next packaged build.
 
 ## License
 
@@ -16,14 +38,15 @@ This project is licensed under the Apache License, Version 2.0. See [LICENSE](./
 - Register Host and Controller device identities using non-exportable ECDSA P-256 keys.
 - Enable Remote Support on the Host to display its 9-digit Device ID and temporary verification code.
 - Connect from the other copy using the Host's ID and current code. An enabled Host plus a valid code authorizes the session without a separate approval prompt.
-- The Host displays a visible screen-sharing window with a Stop button. The code can refresh after each session or every 1, 12, or 24 hours; timed refresh can also be disabled.
+- The Host displays a visible screen-sharing window with a Stop button and a control-permission button. The code can refresh after each session or every 1, 12, or 24 hours; timed refresh can also be disabled.
 - The service verifies one-time signed challenges for device enrollment, Host settings, and session actions. Verification codes are stored as salted PBKDF2 hashes and code-based session requests are rate limited.
 - From the signed-in dashboard, request a screen-view session with another Host device in the same account. The Host must approve the request; the Controller can switch between **Fit** and **100%** view modes and end the session.
+- While a session is connected, the Host can press **Izinkan kendali** in its visible sharing window to allow remote keyboard and mouse input. Control is off by default, is shown in red while active, is never implied by trusting a Controller, and is revoked automatically when the session or connection ends or when the Host presses **Cabut kendali**.
 - The Host can optionally trust a Controller while approving a screen-view request. That exact device pair can auto-approve future screen-view sessions until revoked from **Settings > Security > Trusted Controllers**; revoking also ends its active screen-view sessions. This trust does not enable keyboard/mouse control, file transfer, or other tools.
-- Share a primary-screen preview over an authenticated TLS WebSocket. The relay forwards frames but does not provide end-to-end media encryption.
+- Share a primary-screen preview over an authenticated TLS WebSocket. The relay forwards frames and input messages but does not provide end-to-end media encryption.
 - Each registered device has a **More Tools** menu. View Mode is available for Host devices; File Transfer, Terminal, Port Forwarding, Wake-on-LAN, Restart, and Shut Down remain unavailable until their secure control and authorization flows are implemented.
 
-This is currently a screen-viewing prototype, not full remote desktop. Remote keyboard/mouse input, audio, file transfer, P2P, and E2EE media protection are not implemented. The server relays screen frames and can access their contents. Do not expose this prototype to the Internet or rely on it for sensitive remote access.
+This is a screen-viewing and basic input-control prototype, not full remote desktop. Audio, file transfer, P2P, and E2EE media protection are not implemented. The server relays screen frames and control input and can access their contents. Input injection cannot reach elevated windows or the UAC secure desktop, and keyboard characters may differ if the two computers use different keyboard layouts. Do not expose this prototype to the Internet or rely on it for sensitive remote access.
 
 ## Google sign-in
 
@@ -33,16 +56,35 @@ For the Armbian service, add both variables to `/etc/nexa-remote.env` and restar
 
 ## Installer and update releases
 
-The Windows app uses a monotonically increasing build number from `windows-app\build-number.txt`. Create a release with Inno Setup 6 and the .NET 10 SDK:
+The Windows app uses a monotonically increasing build number from `windows-app\build-number.txt`. Create a release with Inno Setup 7 (or 6.5+) and the .NET 10 SDK:
 
 ```powershell
 winget install --id JRSoftware.InnoSetup --exact
 .\remote-access-app\windows-app\build-installer.ps1 -ReleaseNotes "Describe this release"
 ```
 
-The script increments the build number after a successful package and writes the installer plus a `webroot` upload directory under `windows-app\artifacts\release`. Upload the contents of `webroot` to the CSLink site under `/nexa-remote/`. The `latest.json` manifest and versioned installer must be publicly readable at the URLs in the manifest. Add `site\nexa-remote\homepage-section.html` to the existing CSLink homepage template to advertise the download; it is a separate snippet and does not replace the link-shortener content.
+The script increments the build number after a successful package and writes the installer plus a `webroot` upload directory under `windows-app\artifacts\release`. The homepage is served from the existing CSLink Node service at `public\nexa-remote`. To publish a release, upload the contents of `webroot` there; this also keeps the legacy update URLs under `https://cslink.web.id/nexa-remote/` working for already-installed builds. The `latest.json` manifest and versioned installer must be publicly readable at the URLs in the manifest.
 
-The update client only accepts HTTPS assets from `cslink.web.id`, compares numeric build numbers, and verifies the downloaded installer SHA-256 against the manifest before opening it. The installer is not Authenticode-signed because no signing certificate is available; Windows may warn that the publisher is unknown. A matching hash protects against download corruption, but does not protect against a compromised website serving both a replaced manifest and installer. Keep publishing access to the CSLink update directory restricted.
+The update client continues to check `https://cslink.web.id/nexa-remote/latest.json` and only accepts HTTPS installers from that host and release path, preserving compatibility with earlier builds. It compares numeric build numbers and verifies the downloaded installer SHA-256 against the manifest before opening it. Build 4 is not Authenticode-signed yet, so Windows may warn that the publisher is unknown. The project is preparing SignPath Foundation code signing; see the [code signing policy](./CODE_SIGNING_POLICY.md). Until a signed release is available, a matching hash protects against download corruption, but does not protect against a compromised website serving both a replaced manifest and installer. Keep publishing access to the CSLink update directory restricted.
+
+### Production deployment recap and continuation (2026-12-07)
+
+- Live homepage: [https://nexa-remote.cslink.web.id/](https://nexa-remote.cslink.web.id/).
+- The `nexa-remote.cslink.web.id` hostname is routed through Cloudflare to the existing CSLink Node service on port `4000`; the site and update files are served from `public\nexa-remote`.
+- The current published Windows release is build **4**. Its installer is [NexaRemoteSetup-build-4.exe](https://cslink.web.id/nexa-remote/releases/NexaRemoteSetup-build-4.exe), referenced by the public [latest.json manifest](https://nexa-remote.cslink.web.id/latest.json). Build 4 adds Host-granted keyboard and mouse control. The installer endpoint was verified to return HTTP 200 (37,376,623 bytes) with SHA-256 `9e623b6b0bb6da56408357cd5a5d939ae79b5e5db12c3fc26e8cd80b3dfbfa24`; the homepage and both manifests also returned HTTP 200. Build 3 remains available at the same release path.
+- The legacy update feed at `https://cslink.web.id/nexa-remote/latest.json` remains in use by installed clients. The manifest's HTTPS host/path restrictions and SHA-256 check are still enforced by the updater.
+- DNS was corrected so the subdomain record is in the `cslink.web.id` zone; an incorrectly named record in the `rainbowprinting.web.id` zone was removed.
+- The CSLink host-routing change was deployed directly to the server. Pushing that change to GitHub was rejected with HTTP 403, so the remote source repository still needs to be synchronized when write access is available.
+- Build 4 was packaged with Inno Setup 7.1.1 and published to CSLink on 2026-12-07. The server upgrade path uses the existing installer AppId and the updater accepts the build because its numeric build number is newer than build 3.
+- The download homepage was redesigned as an open-source project page with feature documentation, the SignPath code signing policy, and a privacy policy. The site is bilingual: Indonesian is the default, and English pages live under `en/` with hreflang links and a language switch. The site source lives in `site\nexa-remote`; `build-installer.ps1` copies all site files and subdirectories into the generated webroot.
+- A new logo and brand system were added for the website and installer: an SVG mark and lockup, favicon and Apple touch icon, Open Graph images, a multi-size Windows `.ico`, and Inno Setup wizard artwork. The app embeds the icon and the tray icon now uses the same mark. The next packaged installer will also offer English and Indonesian setup languages.
+
+### Suggested next steps
+
+1. Synchronize the deployed CSLink host-routing change with its source repository once GitHub write access is available; verify the checked-in source before the next deployment.
+2. For each Nexa Remote release, increment the build through `build-installer.ps1`, publish the generated `webroot` to `public\nexa-remote`, then verify the public manifest, installer URL, and SHA-256.
+3. Harden the input-control prototype before adding more remote-desktop capabilities: validate keyboard-layout coverage, add an audit trail for control grants, consider clipboard and multi-monitor selection, and keep every new tool behind an explicit Host authorization flow. Audio, file transfer, P2P, and end-to-end media encryption are still unimplemented.
+4. Android support remains deferred and should be treated as a separate milestone.
 
 ## Run locally on Windows
 
@@ -69,7 +111,7 @@ Requires the .NET 10 SDK. Open PowerShell in the repository root. Node.js is onl
    dotnet run --project .\remote-access-app\windows-app\NexaRemote.App.csproj
    ```
 
-4. On first launch, use the Home page to sign in or create an account. Run the same app on both computers and sign in to the same account. On the Controller, select a Host device and choose **Mode tampilan**; approve the request on the Host. You can also use **Start Session** without signing in: enter the Host's Device ID and temporary code. Stop sharing from the Host's visible sharing window or end the session from the Controller.
+4. On first launch, use the Home page to sign in or create an account. Run the same app on both computers and sign in to the same account. On the Controller, select a Host device and choose **Mode tampilan**; approve the request on the Host. While connected, press **Izinkan kendali** on the Host to allow keyboard and mouse input; press **Cabut kendali** to return to view-only mode. You can also use **Start Session** without signing in: enter the Host's Device ID and temporary code. Stop sharing from the Host's visible sharing window or end the session from the Controller.
 
 The app defaults to `https://remote.rainbowprinting.web.id/`. Set `NEXA_REMOTE_SERVER_URL` as shown above to use a local server. The Armbian deployment uses a Cloudflare Tunnel, so it does not require opening an inbound application port on the router.
 
@@ -89,7 +131,7 @@ With the local server running, use this command from the repository root:
 node .\remote-access-app\server\smoke-test.mjs
 ```
 
-The smoke test is restricted to `https://localhost` and accepts the local development certificate for test purposes. It creates a random test account and two test devices in the server database, then checks signed enrollment, rejection of an invalid code, code-authorized session creation, synthetic binary screen-frame relay, session ending, and code invalidation/refresh.
+The smoke test is restricted to `https://localhost` and accepts the local development certificate for test purposes. It creates a random test account and two test devices in the server database, then checks signed enrollment, rejection of an invalid code, code-authorized session creation, synthetic binary screen-frame relay, view-only enforcement before a Host grant, Host-granted input control (including relay and revocation), session ending, and code invalidation/refresh.
 
 ## Build
 

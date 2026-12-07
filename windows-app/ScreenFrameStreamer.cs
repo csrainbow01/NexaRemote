@@ -1,5 +1,4 @@
 using System.Drawing.Imaging;
-using System.Net.WebSockets;
 
 namespace NexaRemote.App;
 
@@ -9,7 +8,7 @@ internal static class ScreenFrameStreamer
     private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(250);
 
     public static async Task StreamAsync(
-        ClientWebSocket socket,
+        HostShareConnection connection,
         HostScreenShareForm notice,
         CancellationToken cancellationToken)
     {
@@ -23,7 +22,7 @@ internal static class ScreenFrameStreamer
         using var parameters = new EncoderParameters(1);
         parameters.Param[0] = new EncoderParameter(Encoder.Quality, 60L);
 
-        while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
+        while (!cancellationToken.IsCancellationRequested)
         {
             using var frame = new Bitmap(width, height);
             using (var graphics = Graphics.FromImage(frame))
@@ -42,11 +41,9 @@ internal static class ScreenFrameStreamer
                 throw new InvalidOperationException("Frame layar melebihi batas ukuran yang diizinkan.");
             }
 
-            await socket.SendAsync(
+            await connection.SendFrameAsync(
                 payload.GetBuffer().AsMemory(0, (int)payload.Length),
-                WebSocketMessageType.Binary,
-                endOfMessage: true,
-                cancellationToken: cancellationToken);
+                cancellationToken);
             notice.SetStatus($"Berbagi aktif · {width} × {height} · 4 fps");
             await Task.Delay(FrameInterval, cancellationToken);
         }

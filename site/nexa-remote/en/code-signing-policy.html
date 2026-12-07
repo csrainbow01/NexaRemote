@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0a1324">
+    <meta name="description" content="Nexa Remote code signing policy: team roles, build process, release approval, and Authenticode verification through SignPath Foundation.">
+    <title>Code signing policy — Nexa Remote</title>
+    <link rel="canonical" href="https://nexa-remote.cslink.web.id/en/code-signing-policy.html">
+    <link rel="alternate" hreflang="id" href="https://nexa-remote.cslink.web.id/code-signing-policy.html">
+    <link rel="alternate" hreflang="en" href="https://nexa-remote.cslink.web.id/en/code-signing-policy.html">
+    <link rel="alternate" hreflang="x-default" href="https://nexa-remote.cslink.web.id/code-signing-policy.html">
+    <link rel="icon" href="../favicon.ico" sizes="any">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="../apple-touch-icon.png">
+    <link rel="stylesheet" href="../styles.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="index.html">
+          <img class="brand-mark" src="../logo-mark.svg" alt="" width="34" height="34">
+          <span>Nexa Remote <small>by CSLINK</small></span>
+        </a>
+        <nav class="nav" aria-label="Main navigation">
+          <a href="index.html#features">Features</a>
+          <a href="index.html#security">Security</a>
+          <a href="index.html#open-source">Open source</a>
+          <a href="index.html#code-signing">Code signing</a>
+          <a href="privacy.html">Privacy</a>
+          <a class="lang-switch" href="../code-signing-policy.html" hreflang="id" lang="id" aria-label="Beralih ke Bahasa Indonesia">ID</a>
+          <a class="nav-github" href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="page-hero" aria-labelledby="policy-title">
+        <div class="page-hero-inner">
+          <p class="eyebrow">Authenticode · release integrity</p>
+          <h1 id="policy-title">Code signing policy</h1>
+          <p>This policy explains how Nexa Remote release artifacts are built, reviewed, approved, and signed. The goal is simple: the installer you run must be traceable back to public source code and an approved build.</p>
+          <p class="meta-line">Effective 7 December 2026 · Nexa Remote 1.0.0</p>
+        </div>
+      </section>
+
+      <div class="policy-page">
+        <article>
+          <div class="callout">
+            <strong>Free code signing provided by SignPath.io, certificate by SignPath Foundation.</strong>
+            <span>Nexa Remote is an open-source project under the Apache License 2.0.</span>
+          </div>
+
+          <h2>Application status</h2>
+          <p>The latest public release is <strong>build 4</strong>. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project is preparing an application to SignPath Foundation. After approval and signing integration, future releases will be signed and the publisher in the signature will be <strong>SignPath Foundation</strong>.</p>
+
+          <h2>Signing scope</h2>
+          <p>Only the following artifacts may be submitted for signing:</p>
+          <ul>
+            <li>The official Windows installer <code>NexaRemoteSetup-build-N.exe</code> built from this repository.</li>
+            <li>The application executable and libraries, <code>NexaRemote.exe</code> and its .NET components, built from the same source revision.</li>
+          </ul>
+          <p>We do not sign third-party binaries, builds modified by other parties, or artifacts not built from a recorded commit. Upstream libraries included in the installer may remain unsigned and will be identified as third-party components.</p>
+
+          <h2>Roles and members</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Role</th>
+                <th>Responsibility</th>
+                <th>Member</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Authors / Committers</strong></td>
+                <td>Write and merge source changes after review.</td>
+                <td><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a></td>
+              </tr>
+              <tr>
+                <td><strong>Reviewers</strong></td>
+                <td>Review pull requests and release changes, with special attention to build scripts and CI configuration.</td>
+                <td><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a></td>
+              </tr>
+              <tr>
+                <td><strong>Approvers</strong></td>
+                <td>Decide whether a release may be signed and approve each signing request manually.</td>
+                <td><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a></td>
+              </tr>
+            </tbody>
+          </table>
+          <p>The project currently has one maintainer, who also owns the repository. Separation of duties is enforced through change review, build verification, and manual approval for every release. No signing request is approved automatically. If additional maintainers join, the roles and membership links will be updated on this page and in the repository.</p>
+          <p>Public contributor information is available at <a href="https://github.com/csrainbow01/NexaRemote/graphs/contributors" target="_blank" rel="noopener noreferrer">GitHub Contributors</a>.</p>
+
+          <h2>Build and signing process</h2>
+          <ol>
+            <li>Changes are merged to the <code>main</code> branch after review. Changes to build scripts, the installer, and release configuration receive separate scrutiny.</li>
+            <li>The build number is incremented through <code>windows-app/build-number.txt</code>. It must increase monotonically for every release.</li>
+            <li>The installer is built from the recorded commit with <code>build-installer.ps1</code> and the .NET 10 SDK. Build artifacts are never taken from untracked machines or sources.</li>
+            <li>The Approver checks the source changes, build output, release notes, and the <code>latest.json</code> manifest.</li>
+            <li>The final artifact is submitted to SignPath. Only approved artifacts that are successfully signed are published.</li>
+            <li>The SHA-256 is computed from the final signed installer and published in <code>latest.json</code>. The in-app updater rejects an installer whose hash does not match.</li>
+          </ol>
+
+          <h2>Release verification</h2>
+          <p>After a signed release is available, users can check two things:</p>
+          <pre><code>Get-AuthenticodeSignature .\NexaRemoteSetup-build-N.exe
+Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
+          <p>The signature must be <code>Valid</code> and identify <strong>SignPath Foundation</strong> as the signer. The SHA-256 hash must match the value in <code>https://cslink.web.id/nexa-remote/latest.json</code> and on this download page. Do not run an installer whose hash differs.</p>
+          <div class="callout warning">
+            <strong>Build 4 is still unsigned.</strong>
+            <span>For build 4, SHA-256 verification still detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee. Only builds signed after SignPath integration will carry the Authenticode guarantee.</span>
+          </div>
+
+          <h2>Access security and MFA</h2>
+          <ul>
+            <li>Access to the GitHub repository and SignPath requires multi-factor authentication (MFA).</li>
+            <li>Access is granted on the principle of least privilege; only Approvers may approve signing requests.</li>
+            <li>Signing credentials are never stored in the repository, on developer machines, or in build artifacts.</li>
+            <li>Every release requires manual approval. There is no automatic signing on every commit.</li>
+            <li>Vulnerability reports or suspected abuse can be sent through GitHub Issues; do not include sensitive data in public reports.</li>
+          </ul>
+
+          <h2>Contact</h2>
+          <p>Questions about this policy, the release process, or signature verification can be sent by email to <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> or through <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. For sensitive security reports, use email and do not open a public issue with vulnerability details.</p>
+          <p><a class="back-link" href="index.html">← Back to home</a></p>
+        </article>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div>
+          <p class="footer-brand"><img src="../logo-mark.svg" alt="" width="24" height="24"><span>Nexa Remote</span></p>
+          <p>Open-source remote desktop for Windows. Built and maintained by CSLINK.</p>
+        </div>
+        <nav class="footer-links" aria-label="Footer links">
+          <a href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+          <a href="privacy.html">Privacy policy</a>
+          <a href="code-signing-policy.html">Code signing policy</a>
+          <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>
+          <a href="../code-signing-policy.html" hreflang="id" lang="id">Bahasa Indonesia</a>
+          <a href="https://cslink.web.id/" target="_blank" rel="noopener noreferrer">CSLINK</a>
+        </nav>
+      </div>
+      <p class="footer-note">
+        <span>© 2026 Nexa Remote · Apache-2.0</span>
+        <span>Free code signing provided by SignPath.io, certificate by SignPath Foundation.</span>
+      </p>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Nexa Remote">
+  <defs>
+    <linearGradient id="bg" x1="14" y1="5" x2="50" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1a2d54"/>
+      <stop offset="0.55" stop-color="#0b162c"/>
+      <stop offset="1" stop-color="#060b15"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="18.75" y1="47.5" x2="45.25" y2="16.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4fd8ff"/>
+      <stop offset="0.5" stop-color="#6d8dff"/>
+      <stop offset="1" stop-color="#b18cff"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14.5" fill="url(#bg)"/>
+  <path d="M18.75 47.5V16.5L45.25 47.5V16.5" fill="none" stroke="url(#beam)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -19,7 +19,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion} (build {#MyBuildNumber})
 AppPublisher={#MyAppName}
-AppPublisherURL=https://cslink.web.id/nexa-remote/
+AppPublisherURL=https://nexa-remote.cslink.web.id/
 AppSupportURL=https://cslink.web.id/
 DefaultDirName={autopf}\Nexa Remote
 DefaultGroupName={#MyAppName}
@@ -37,9 +37,16 @@ RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=Assets\NexaRemote.ico
+WizardImageFile=Assets\wizard-large.png
+WizardSmallImageFile=Assets\wizard-small.png
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "indonesian"; MessagesFile: "Languages\Indonesian.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -49,4 +56,4 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\NexaRemote.exe"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\NexaRemote.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\NexaRemote.exe"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\NexaRemote.exe"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent

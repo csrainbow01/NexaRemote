@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0a1324">
+    <meta name="description" content="Nexa Remote privacy policy: data processed, purposes, retention, security, and user rights.">
+    <title>Privacy policy — Nexa Remote</title>
+    <link rel="canonical" href="https://nexa-remote.cslink.web.id/en/privacy.html">
+    <link rel="alternate" hreflang="id" href="https://nexa-remote.cslink.web.id/privacy.html">
+    <link rel="alternate" hreflang="en" href="https://nexa-remote.cslink.web.id/en/privacy.html">
+    <link rel="alternate" hreflang="x-default" href="https://nexa-remote.cslink.web.id/privacy.html">
+    <link rel="icon" href="../favicon.ico" sizes="any">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="../apple-touch-icon.png">
+    <link rel="stylesheet" href="../styles.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="index.html">
+          <img class="brand-mark" src="../logo-mark.svg" alt="" width="34" height="34">
+          <span>Nexa Remote <small>by CSLINK</small></span>
+        </a>
+        <nav class="nav" aria-label="Main navigation">
+          <a href="index.html#features">Features</a>
+          <a href="index.html#security">Security</a>
+          <a href="index.html#open-source">Open source</a>
+          <a href="index.html#code-signing">Code signing</a>
+          <a href="privacy.html">Privacy</a>
+          <a class="lang-switch" href="../privacy.html" hreflang="id" lang="id" aria-label="Beralih ke Bahasa Indonesia">ID</a>
+          <a class="nav-github" href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="page-hero" aria-labelledby="privacy-title">
+        <div class="page-hero-inner">
+          <p class="eyebrow">Privacy · data transparency</p>
+          <h1 id="privacy-title">Privacy policy</h1>
+          <p>The privacy policy for the Nexa Remote Windows app, relay server, and this download site. We explain what data is processed, why, and its limits.</p>
+          <p class="meta-line">Effective 7 December 2026 · English</p>
+        </div>
+      </section>
+
+      <div class="policy-page">
+        <article>
+          <div class="callout">
+            <strong>Summary</strong>
+            <span>Nexa Remote does not use analytics, advertising, or sell data. The relay server processes account, device, and session metadata to provide the service. Screen frames and keyboard/mouse input are relayed in real time and are accessible to the server; end-to-end encryption is not implemented.</span>
+          </div>
+
+          <h2>1. Controller and scope</h2>
+          <p>Nexa Remote is an open-source project maintained by <strong>csrainbow01</strong> and the CSLINK team. The public relay server used by the app is operated by CSLINK. This policy applies to:</p>
+          <ul>
+            <li>the Nexa Remote Windows app;</li>
+            <li>the Nexa Remote relay server and API operated for this app;</li>
+            <li>the download site <code>nexa-remote.cslink.web.id</code> and the manifest pages at <code>cslink.web.id/nexa-remote</code>.</li>
+          </ul>
+          <p>This policy does not apply to third-party sites, services, or apps that have their own privacy policies. Privacy contact: <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> or <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.</p>
+
+          <h2>2. Data we process</h2>
+          <h3>a. Account and authentication</h3>
+          <p>If you create an account, the server processes your email address, password hash, and the authentication data required to sign in. If you choose Google sign-in, the server receives an ID token and the verified email address from Google. We do not store passwords in plain text.</p>
+
+          <h3>b. Devices</h3>
+          <p>When a device is registered, the server stores the device name, fingerprint, ECDSA P-256 public key, Support ID, last-seen time, and Remote Support status. The device private key is created in Windows CNG and marked non-exportable; it is never sent to the server.</p>
+
+          <h3>c. Sessions and permissions</h3>
+          <p>The server stores session data such as Host and Controller device IDs, session status, request/decision/end times, and trusted-controller grants. This data is used for authorization, abuse prevention, and showing relevant session history.</p>
+
+          <h3>d. Screen and input</h3>
+          <p>During a session, screen frames and keyboard/mouse input messages are sent over a TLS WebSocket to the server and relayed to the other device. The relay code does not store frames or input in the database. However, the relay server can still access that content while relaying it. Do not assume this session is end-to-end encrypted.</p>
+
+          <h3>e. Account-free Remote Support</h3>
+          <p>The Remote Support flow uses a Device ID and a temporary verification code. The server stores the code hash, device data, and the session records required for authorization. This flow does not add the device to a user account.</p>
+
+          <h3>f. Update checks</h3>
+          <p>When checking for updates, the app sends an HTTPS request to <code>cslink.web.id/nexa-remote/latest.json</code> and may download an installer from the official release path. This request does not include an account token. Web servers, CDNs, and infrastructure providers may log IP address, time, URL, and technical request metadata for security and operations.</p>
+
+          <h3>g. Website and logs</h3>
+          <p>This site does not set analytics or advertising cookies. CSLINK and Cloudflare, as hosting/CDN providers, may process technical metadata (such as IP address, user agent, and access time) and security cookies required to protect the service, under their respective policies.</p>
+
+          <h3>h. Local data on your computer</h3>
+          <p>The app stores preferences in <code>%LOCALAPPDATA%\NexaRemote\settings.json</code>, including startup choice, download folder, and close-window behavior. Login tokens are kept in memory only while the app is running. Downloaded update installers are stored in <code>%LOCALAPPDATA%\NexaRemote\Updates</code> until they are run or deleted.</p>
+
+          <h2>3. Purposes and legal bases</h2>
+          <ul>
+            <li><strong>Providing the service:</strong> creating accounts, registering devices, connecting Hosts and Controllers, and relaying the screen and input requested by users.</li>
+            <li><strong>Security:</strong> verifying devices, enforcing Host approval, preventing abuse, and rate-limiting requests.</li>
+            <li><strong>Maintenance and updates:</strong> providing a release manifest and installers that can be verified.</li>
+            <li><strong>Compliance:</strong> responding to lawful data requests and keeping necessary records.</li>
+          </ul>
+          <p>For users in Indonesia, processing is carried out with regard to Law No. 27 of 2022 on Personal Data Protection. For users in other jurisdictions, we aim to apply equivalent principles: data minimization, transparency, and reasonable security.</p>
+
+          <h2>4. What we do not do</h2>
+          <ul>
+            <li>We do not use analytics, advertising tracking, or marketing profiling.</li>
+            <li>We do not sell, rent, or trade personal data.</li>
+            <li>We do not record screen or input content as a permanent archive on the server.</li>
+            <li>We do not ask for passwords by email or direct message.</li>
+            <li>We do not send data to other systems except as described in this policy or as requested by the user.</li>
+          </ul>
+
+          <h2>5. Data sharing and third parties</h2>
+          <p>Data may be processed by the following parties only as needed for the service:</p>
+          <ul>
+            <li><strong>CSLINK:</strong> operates the relay server, download site, and related infrastructure.</li>
+            <li><strong>Cloudflare:</strong> CDN, DNS, and traffic protection for the CSLINK domain.</li>
+            <li><strong>Google:</strong> only if you choose Google sign-in; processing is subject to Google's policies.</li>
+            <li><strong>GitHub:</strong> source code hosting, issue tracker, and project communication.</li>
+            <li><strong>Other infrastructure providers:</strong> when needed for hosting, security, or maintenance, with limited access.</li>
+          </ul>
+          <p>We may disclose data when required by applicable law or to protect the rights, security, and integrity of the service.</p>
+
+          <h2>6. Retention</h2>
+          <p>Account, device, session, and trusted-controller grant data is retained while the account is active or as needed to provide the service and maintain security. Data may be deleted or anonymized when it is no longer needed. Server and CDN logs are retained according to provider configuration and operational needs; we do not guarantee a specific retention period for third-party logs.</p>
+          <p>Screen frames and input are not stored in the database by the relay code. Local update installers remain on your computer until run or deleted.</p>
+
+          <h2>7. Security</h2>
+          <p>We use TLS connections, password hashing, hash-based verification codes, non-exportable ECDSA P-256 device keys, signed challenges, and request rate limiting. Input control is off by default and is relayed only after the Host grants permission. Permission is revoked automatically when the session or connection ends.</p>
+          <p>Even so, no system is completely secure. The relay server can access the screen and input during a session; E2EE is not available yet. Do not use this build for sensitive data, trade secrets, or access to critical systems.</p>
+
+          <h2>8. Your rights</h2>
+          <p>You may request access, correction, or deletion of personal data, and object to certain processing. Account deletion is not yet available directly in the app. Send requests by email to <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a>; never send passwords or sensitive data through public channels.</p>
+          <p>We may ask you to verify account ownership before processing a request. Requests will be handled within a reasonable period appropriate to this open-source project.</p>
+
+          <h2>9. Children</h2>
+          <p>Nexa Remote is not a service intended for children and does not knowingly collect data from children below the age required by local law. If you become aware of a child's data being processed without a lawful basis, contact us using the details above.</p>
+
+          <h2>10. Policy changes</h2>
+          <p>This policy may be updated when features, infrastructure, or legal obligations change. The latest version is always available on this page with an updated effective date. Material changes will be announced through the repository or release page.</p>
+
+          <h2>11. Contact</h2>
+          <p>Questions about privacy, data requests, or abuse reports can be sent by email to <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> or through <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. For reports containing personal data or vulnerability details, use email and do not open a public issue.</p>
+          <p><a class="back-link" href="index.html">← Back to home</a></p>
+        </article>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div>
+          <p class="footer-brand"><img src="../logo-mark.svg" alt="" width="24" height="24"><span>Nexa Remote</span></p>
+          <p>Open-source remote desktop for Windows. Built and maintained by CSLINK.</p>
+        </div>
+        <nav class="footer-links" aria-label="Footer links">
+          <a href="https://github.com/csrainbow01/NexaRemote" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+          <a href="privacy.html">Privacy policy</a>
+          <a href="code-signing-policy.html">Code signing policy</a>
+          <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a>
+          <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>
+          <a href="../privacy.html" hreflang="id" lang="id">Bahasa Indonesia</a>
+          <a href="https://cslink.web.id/" target="_blank" rel="noopener noreferrer">CSLINK</a>
+        </nav>
+      </div>
+      <p class="footer-note">
+        <span>© 2026 Nexa Remote · Apache-2.0</span>
+        <span>No analytics cookies · Session data is described in the privacy policy.</span>
+      </p>
+    </footer>
+  </body>
+</html>

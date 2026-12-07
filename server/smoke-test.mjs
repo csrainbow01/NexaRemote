@@ -77,15 +77,20 @@ class SocketReader {
     });
   }
 
-  async readBytes(count) {
+  async readBytes(count, timeoutMs = 10000) {
     while (this.buffer.length < count) {
       if (this.error) throw this.error;
       await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("Timed out reading local WebSocket data.")), 10000);
-        this.waiters.push((error) => {
+        const waiter = (error) => {
           clearTimeout(timeout);
+          this.waiters = this.waiters.filter((value) => value !== waiter);
           error ? reject(error) : resolve();
-        });
+        };
+        const timeout = setTimeout(
+          () => waiter(new Error("Timed out reading local WebSocket data.")),
+          timeoutMs,
+        );
+        this.waiters.push(waiter);
       });
     }
     const data = this.buffer.subarray(0, count);
@@ -144,27 +149,54 @@ async function openLocalWebSocket(path, token) {
       }
       socket.write(Buffer.concat([header, mask, masked]));
     },
-    async receiveFrame() {
-      const header = await reader.readBytes(2);
+    async receiveFrame(timeoutMs = 10000) {
+      const header = await reader.readBytes(2, timeoutMs);
       const opcode = header[0] & 0x0f;
       let length = header[1] & 0x7f;
       if (length === 126) {
-        length = (await reader.readBytes(2)).readUInt16BE();
+        length = (await reader.readBytes(2, timeoutMs)).readUInt16BE();
       } else if (length === 127) {
-        const largeLength = (await reader.readBytes(8)).readBigUInt64BE();
+        const largeLength = (await reader.readBytes(8, timeoutMs)).readBigUInt64BE();
         if (largeLength > BigInt(Number.MAX_SAFE_INTEGER)) {
           throw new Error("Received WebSocket frame is too large.");
         }
         length = Number(largeLength);
       }
       if (header[1] & 0x80) throw new Error("Server WebSocket frames must not be masked.");
-      return { opcode, payload: await reader.readBytes(length) };
+      return { opcode, payload: await reader.readBytes(length, timeoutMs) };
     },
     close() {
       this.sendFrame(0x8, Buffer.from([0x03, 0xe8]));
       socket.end();
     },
   };
+}
+
+async function expectControlState(socket, expected, label) {
+  const frame = await socket.receiveFrame();
+  if (frame.opcode !== 0x1) {
+    throw new Error(`${label}: expected a control text frame, received opcode ${frame.opcode}.`);
+  }
+  let message;
+  try {
+    message = JSON.parse(frame.payload.toString("utf8"));
+  } catch {
+    throw new Error(`${label}: control message was not valid JSON.`);
+  }
+  if (message.type !== "control" || message.enabled !== expected) {
+    throw new Error(`${label}: expected control enabled=${expected}, received ${JSON.stringify(message)}.`);
+  }
+}
+
+async function expectNoFrame(socket, timeoutMs, label) {
+  try {
+    const frame = await socket.receiveFrame(timeoutMs);
+    throw new Error(`${label}: expected no input relay, received opcode ${frame.opcode}.`);
+  } catch (error) {
+    if (!error.message.includes("Timed out reading local WebSocket data.")) {
+      throw error;
+    }
+  }
 }
 
 async function enrollDevice(name, token, apiPrefix = "/api") {
@@ -550,12 +582,46 @@ async function run() {
       await screenUrl("controller", controller.identity),
       login.accessToken,
     );
+    await expectControlState(hostSocket, false, "Account session initial Host state");
+    await expectControlState(controllerSocket, false, "Account session initial Controller state");
+    const earlyInput = Buffer.from(JSON.stringify({
+      type: "input",
+      kind: "mouse-button",
+      button: "left",
+      down: true,
+      x: 0.1,
+      y: 0.1,
+    }));
+    controllerSocket.sendFrame(0x1, earlyInput);
+    await expectNoFrame(hostSocket, 400, "Account session view-only input");
     const frame = Buffer.from("screen-frame-smoke-test");
     hostSocket.sendFrame(0x2, frame);
     const relayed = await controllerSocket.receiveFrame();
     if (relayed.opcode !== 0x2 || !relayed.payload.equals(frame)) {
       throw new Error("The approved session did not relay the screen frame.");
     }
+
+    hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":true}'));
+    await expectControlState(hostSocket, true, "Account session Host control acknowledgement");
+    await expectControlState(controllerSocket, true, "Account session Controller control state");
+
+    const input = Buffer.from(JSON.stringify({
+      type: "input",
+      kind: "mouse-move",
+      x: 0.5,
+      y: 0.25,
+    }));
+    controllerSocket.sendFrame(0x1, input);
+    const forwardedInput = await hostSocket.receiveFrame();
+    if (forwardedInput.opcode !== 0x1 || !forwardedInput.payload.equals(input)) {
+      throw new Error("The Controller input was not relayed to the Host after control was enabled.");
+    }
+
+    hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":false}'));
+    await expectControlState(hostSocket, false, "Account session Host control revocation");
+    await expectControlState(controllerSocket, false, "Account session Controller revocation");
+    controllerSocket.sendFrame(0x1, input);
+    await expectNoFrame(hostSocket, 400, "Account session revoked control");
   } finally {
     controllerSocket?.close();
     hostSocket?.close();
@@ -692,12 +758,34 @@ async function run() {
       controllerSocket = await openLocalWebSocket(
         await guestScreenUrl("controller", controller.identity),
       );
+      await expectControlState(hostSocket, false, "Guest session initial Host state");
+      await expectControlState(controllerSocket, false, "Guest session initial Controller state");
       const frame = Buffer.from("guest-screen-frame-smoke-test");
       hostSocket.sendFrame(0x2, frame);
       const relayed = await controllerSocket.receiveFrame();
       if (relayed.opcode !== 0x2 || !relayed.payload.equals(frame)) {
         throw new Error("Guest session did not relay the screen frame.");
       }
+
+      hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":true}'));
+      await expectControlState(hostSocket, true, "Guest session Host control acknowledgement");
+      await expectControlState(controllerSocket, true, "Guest session Controller control state");
+      const input = Buffer.from(JSON.stringify({
+        type: "input",
+        kind: "key",
+        vk: 65,
+        down: true,
+        extended: false,
+      }));
+      controllerSocket.sendFrame(0x1, input);
+      const forwardedInput = await hostSocket.receiveFrame();
+      if (forwardedInput.opcode !== 0x1 || !forwardedInput.payload.equals(input)) {
+        throw new Error("Guest Controller input was not relayed to the Host.");
+      }
+
+      hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":false}'));
+      await expectControlState(hostSocket, false, "Guest session Host control revocation");
+      await expectControlState(controllerSocket, false, "Guest session Controller revocation");
     } finally {
       controllerSocket?.close();
       hostSocket?.close();
@@ -724,7 +812,7 @@ async function run() {
   }
 
   await testGuestSupport();
-  console.log("PASS: email account flow, guest login-free support, Google OAuth configuration status, signed device enrollment, trusted-controller approval/revocation, code authorization, screen-frame relay, session end, and code invalidation/refresh.");
+  console.log("PASS: email account flow, guest login-free support, Google OAuth configuration status, signed device enrollment, trusted-controller approval/revocation, code authorization, screen-frame relay, Host-granted input control, session end, and code invalidation/refresh.");
 }
 
 run().catch((error) => {

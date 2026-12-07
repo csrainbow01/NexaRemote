@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NexaRemote</AssemblyName>
     <RootNamespace>NexaRemote.App</RootNamespace>
+    <ApplicationIcon>Assets\NexaRemote.ico</ApplicationIcon>
     <VersionPrefix>1.0.0</VersionPrefix>
     <BuildNumber Condition="'$(BuildNumber)' == ''">1</BuildNumber>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>

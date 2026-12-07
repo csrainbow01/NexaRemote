@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" role="img" aria-label="Nexa Remote — remote desktop open source">
+  <defs>
+    <linearGradient id="lock-bg" x1="40" y1="0" x2="600" y2="160" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#152847"/>
+      <stop offset="0.55" stop-color="#0a1324"/>
+      <stop offset="1" stop-color="#060b15"/>
+    </linearGradient>
+    <linearGradient id="lock-beam" x1="0" y1="112" x2="112" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4fd8ff"/>
+      <stop offset="0.5" stop-color="#6d8dff"/>
+      <stop offset="1" stop-color="#b18cff"/>
+    </linearGradient>
+    <radialGradient id="lock-glow" cx="0" cy="0" r="1" gradientTransform="translate(576 6) rotate(135) scale(220)">
+      <stop offset="0" stop-color="#46d7ff" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#46d7ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="640" height="160" rx="34" fill="url(#lock-bg)"/>
+  <rect width="640" height="160" rx="34" fill="url(#lock-glow)"/>
+  <rect x="0.75" y="0.75" width="638.5" height="158.5" rx="33.25" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.5"/>
+  <g transform="translate(24 24)">
+    <rect width="112" height="112" rx="26" fill="#0b162c"/>
+    <path d="M33 83V29L79 83V29" fill="none" stroke="url(#lock-beam)" stroke-width="13.1" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="0.5" y="0.5" width="111" height="111" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.16"/>
+  </g>
+  <text x="168" y="82" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="42" font-weight="700" letter-spacing="-1.2" fill="#f6f9ff">Nexa Remote</text>
+  <text x="170" y="111" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="12" font-weight="600" letter-spacing="2.4" fill="#8fb3e8">REMOTE DESKTOP · OPEN SOURCE</text>
+</svg>

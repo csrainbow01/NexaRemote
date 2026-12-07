@@ -23,6 +23,10 @@ $nextBuildNumber = $currentBuildNumber + 1
 
 New-Item -ItemType Directory -Force -Path $publishDirectory, $installerDirectory, $webRootDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $webRootDirectory "releases") | Out-Null
+$obsoleteHomepageSection = Join-Path $webRootDirectory "homepage-section.html"
+if (Test-Path -LiteralPath $obsoleteHomepageSection) {
+    Remove-Item -LiteralPath $obsoleteHomepageSection -Force
+}
 
 & dotnet publish $projectPath `
     --configuration Release `
@@ -37,14 +41,17 @@ if ($LASTEXITCODE -ne 0) {
 $compiler = (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue).Source
 if ([string]::IsNullOrWhiteSpace($compiler)) {
     $candidates = @(
-        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+        "C:\Program Files\Inno Setup 7\ISCC.exe",
+        "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe"),
         "C:\Program Files\Inno Setup 6\ISCC.exe",
+        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
         (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
     )
     $compiler = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 if ([string]::IsNullOrWhiteSpace($compiler)) {
-    throw "Inno Setup 6 is required. Install it with: winget install --id JRSoftware.InnoSetup --exact"
+    throw "Inno Setup 6 or newer is required. Install it with: winget install --id JRSoftware.InnoSetup --exact"
 }
 
 $compilerArguments = @(
@@ -82,10 +89,12 @@ $manifestJson = $manifest | ConvertTo-Json -Depth 4
     (Join-Path $webRootDirectory "latest.json"),
     $manifestJson,
     [System.Text.UTF8Encoding]::new($false))
-Copy-Item -LiteralPath (Join-Path $siteDirectory "index.html") `
-    -Destination (Join-Path $webRootDirectory "index.html") -Force
-Copy-Item -LiteralPath (Join-Path $siteDirectory "homepage-section.html") `
-    -Destination (Join-Path $webRootDirectory "homepage-section.html") -Force
+Get-ChildItem -LiteralPath $siteDirectory -Force |
+    Where-Object { $_.Name -ne "latest.json" } |
+    ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName `
+            -Destination (Join-Path $webRootDirectory $_.Name) -Recurse -Force
+    }
 [System.IO.File]::WriteAllText(
     $buildNumberPath,
     "$nextBuildNumber$([Environment]::NewLine)",
