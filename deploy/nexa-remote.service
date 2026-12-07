@@ -1,0 +1,26 @@
+[Unit]
+Description=Nexa Remote API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nexa-remote
+Group=nexa-remote
+WorkingDirectory=/opt/nexa-remote/server
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5001
+Environment=NEXA_REMOTE_DATA_DIRECTORY=/var/lib/nexa-remote
+EnvironmentFile=-/etc/nexa-remote.env
+ExecStart=/opt/nexa-remote/server/NexaRemote.Server
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nexa-remote
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1375 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Security.Claims;
+using System.Net.Http.Json;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using NexaRemote.Server;
+
+var builder = WebApplication.CreateBuilder(args);
+const string googleAuthenticationScheme = "NexaGoogle";
+const string apiAuthorizationPolicy = "NexaApi";
+var googleClientId = builder.Configuration["NEXA_REMOTE_GOOGLE_CLIENT_ID"];
+var googleClientSecret = builder.Configuration["NEXA_REMOTE_GOOGLE_CLIENT_SECRET"];
+var googleOAuthEnabled =
+    !string.IsNullOrWhiteSpace(googleClientId) &&
+    !string.IsNullOrWhiteSpace(googleClientSecret);
+var allowInitialRegistration = builder.Environment.IsDevelopment() ||
+    string.Equals(
+        builder.Configuration["NEXA_REMOTE_ALLOW_REGISTRATION"],
+        "true",
+        StringComparison.OrdinalIgnoreCase);
+var initialRegistrationGate = new SemaphoreSlim(1, 1);
+var dataDirectory = Environment.GetEnvironmentVariable("NEXA_REMOTE_DATA_DIRECTORY")
+    ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "NexaRemote",
+        "Server");
+Directory.CreateDirectory(dataDirectory);
+
+builder.Services.AddDbContext<RemoteDbContext>(options =>
+    options.UseSqlite($"Data Source={Path.Combine(dataDirectory, "nexa-remote.db")}"));
+builder.Services.AddHttpClient("GoogleOAuthToken", client =>
+    client.Timeout = TimeSpan.FromSeconds(15));
+builder.Services
+    .AddIdentityApiEndpoints<IdentityUser>(options =>
+    {
+        options.User.RequireUniqueEmail = true;
+        options.Password.RequiredLength = 12;
+        options.Password.RequireDigit = true;
+        options.Password.RequireLowercase = true;
+        options.Password.RequireUppercase = true;
+        options.Password.RequireNonAlphanumeric = true;
+        options.Lockout.MaxFailedAccessAttempts = 5;
+        options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(10);
+    })
+    .AddEntityFrameworkStores<RemoteDbContext>();
+builder.Services
+    .AddAuthentication()
+    .AddJwtBearer(googleAuthenticationScheme, options =>
+    {
+        options.Authority = "https://accounts.google.com";
+        options.Audience = string.IsNullOrWhiteSpace(googleClientId)
+            ? "google-oauth-not-configured"
+            : googleClientId;
+        options.TokenValidationParameters.ValidIssuers = ["https://accounts.google.com", "accounts.google.com"];
+    })
+    .AddScheme<AuthenticationSchemeOptions, GuestSupportAuthenticationHandler>(
+        GuestSupportOwner.AuthenticationScheme,
+        _ => { });
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(apiAuthorizationPolicy, policy =>
+    {
+        policy.AddAuthenticationSchemes(
+            IdentityConstants.BearerScheme,
+            googleAuthenticationScheme,
+            GuestSupportOwner.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+    });
+});
+builder.Services.AddSingleton<DeviceProofChallengeStore>();
+builder.Services.AddSingleton<ScreenRelay>();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddFixedWindowLimiter("auth", limiter =>
+    {
+        limiter.PermitLimit = 5;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+        limiter.AutoReplenishment = true;
+    });
+    options.AddFixedWindowLimiter("device-challenge", limiter =>
+    {
+        limiter.PermitLimit = 30;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+        limiter.AutoReplenishment = true;
+    });
+    options.AddPolicy("session-request", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
+});
+
+var app = builder.Build();
+
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    var database = scope.ServiceProvider.GetRequiredService<RemoteDbContext>();
+    await database.Database.EnsureCreatedAsync();
+    await GuestSupportOwner.EnsureExistsAsync(
+        scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>());
+    await SessionSchemaMigrator.MigrateLegacySchemaAsync(
+        database,
+        scope.ServiceProvider.GetRequiredService<ILoggerFactory>()
+            .CreateLogger("SessionSchemaMigrator"));
+}
+
+app.Use(async (context, next) =>
+{
+    if (GuestSupportOwner.TryRewriteRequest(
+            context.Request.Path,
+            context.Request.Method,
+            out var rewrittenPath))
+    {
+        context.Items[GuestSupportOwner.RequestMarker] = true;
+        context.Request.Path = rewrittenPath;
+    }
+
+    await next();
+});
+app.UseRouting();
+app.UseRateLimiter();
+app.UseWebSockets();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseExceptionHandler(errorApp =>
+{
+    errorApp.Run(async context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        await context.Response.WriteAsJsonAsync(new { message = "Terjadi kesalahan pada server." });
+    });
+});
+
+if (!app.Environment.IsDevelopment())
+{
+    app.Use(async (context, next) =>
+    {
+        if (!context.Request.Path.Equals("/auth/register", StringComparison.OrdinalIgnoreCase))
+        {
+            await next();
+            return;
+        }
+
+        if (!allowInitialRegistration)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        await initialRegistrationGate.WaitAsync(context.RequestAborted);
+        try
+        {
+            using var scope = context.RequestServices.CreateScope();
+            var userManager = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
+            if (await userManager.Users.AnyAsync(
+                    user => user.Id != GuestSupportOwner.UserId,
+                    context.RequestAborted))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            await next();
+        }
+        finally
+        {
+            initialRegistrationGate.Release();
+        }
+    });
+}
+
+var auth = app.MapGroup("/auth").RequireRateLimiting("auth");
+auth.MapIdentityApi<IdentityUser>();
+auth.MapGet("/google/config", () => Results.Ok(new GoogleOAuthConfigResponse(
+    googleOAuthEnabled,
+    googleOAuthEnabled ? googleClientId : null)));
+auth.MapPost("/google/exchange", async (
+    GoogleOAuthCodeExchangeRequest request,
+    IHttpClientFactory httpClientFactory,
+    CancellationToken cancellationToken) =>
+{
+    if (!googleOAuthEnabled)
+    {
+        return (IResult)Results.Problem(
+            "Google sign-in belum dikonfigurasi sepenuhnya pada server.",
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    if (string.IsNullOrWhiteSpace(request.Code) ||
+        request.Code.Length > 4096 ||
+        !IsValidGoogleCodeVerifier(request.CodeVerifier) ||
+        !Uri.TryCreate(request.RedirectUri, UriKind.Absolute, out var redirectUri) ||
+        redirectUri.Scheme != Uri.UriSchemeHttp ||
+        !string.Equals(redirectUri.Host, "127.0.0.1", StringComparison.Ordinal) ||
+        redirectUri.IsDefaultPort ||
+        redirectUri.AbsolutePath != "/" ||
+        !string.IsNullOrEmpty(redirectUri.Query) ||
+        !string.IsNullOrEmpty(redirectUri.Fragment))
+    {
+        return (IResult)Results.BadRequest(new { message = "Data pertukaran OAuth Google tidak valid." });
+    }
+
+    using var tokenRequest = new FormUrlEncodedContent(new Dictionary<string, string>
+    {
+        ["client_id"] = googleClientId!,
+        ["client_secret"] = googleClientSecret!,
+        ["code"] = request.Code,
+        ["code_verifier"] = request.CodeVerifier!,
+        ["grant_type"] = "authorization_code",
+        ["redirect_uri"] = redirectUri.AbsoluteUri,
+    });
+    using var response = await httpClientFactory
+        .CreateClient("GoogleOAuthToken")
+        .PostAsync("https://oauth2.googleapis.com/token", tokenRequest, cancellationToken);
+    var token = await response.Content.ReadFromJsonAsync<GoogleOAuthTokenResponse>(
+        cancellationToken: cancellationToken);
+    if (!response.IsSuccessStatusCode)
+    {
+        var reason = token?.ErrorDescription ?? token?.Error ?? $"{(int)response.StatusCode}";
+        return (IResult)Results.BadRequest(new { message = $"Pertukaran token Google gagal: {reason}" });
+    }
+
+    if (string.IsNullOrWhiteSpace(token?.IdToken))
+    {
+        return (IResult)Results.Problem(
+            "Google tidak mengembalikan ID token setelah pertukaran kode.",
+            statusCode: StatusCodes.Status502BadGateway);
+    }
+
+    return (IResult)Results.Ok(new GoogleOAuthCodeExchangeResponse(token.IdToken));
+});
+auth.MapPost("/google", async (
+    HttpContext context,
+    UserManager<IdentityUser> userManager,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(googleClientId))
+    {
+        return Results.Problem(
+            "Google sign-in belum dikonfigurasi pada server.",
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    var authentication = await context.AuthenticateAsync(googleAuthenticationScheme);
+    if (!authentication.Succeeded || authentication.Principal is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var principal = authentication.Principal;
+    var subject = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value ??
+        principal.FindFirst("sub")?.Value;
+    var email = principal.FindFirst(ClaimTypes.Email)?.Value ??
+        principal.FindFirst("email")?.Value;
+    var emailVerified = principal.FindFirst("email_verified")?.Value;
+    var authorization = context.Request.Headers.Authorization.ToString();
+    if (string.IsNullOrWhiteSpace(subject) ||
+        string.IsNullOrWhiteSpace(email) ||
+        !authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
+        !string.Equals(emailVerified, "true", StringComparison.OrdinalIgnoreCase))
+    {
+        return Results.Unauthorized();
+    }
+
+    await initialRegistrationGate.WaitAsync(cancellationToken);
+    try
+    {
+        var user = await userManager.FindByLoginAsync("Google", subject);
+        if (user is null)
+        {
+            user = await userManager.FindByEmailAsync(email);
+            if (user is null)
+            {
+                if (!allowInitialRegistration ||
+                    await userManager.Users.AnyAsync(
+                        existing => existing.Id != GuestSupportOwner.UserId,
+                        cancellationToken))
+                {
+                    return Results.NotFound();
+                }
+
+                user = new IdentityUser
+                {
+                    Id = subject,
+                    UserName = email,
+                    Email = email,
+                    EmailConfirmed = true,
+                };
+                var created = await userManager.CreateAsync(user);
+                if (!created.Succeeded)
+                {
+                    return Results.Conflict(new
+                    {
+                        message = string.Join("; ", created.Errors.Select(error => error.Description)),
+                    });
+                }
+            }
+
+            var linked = await userManager.AddLoginAsync(
+                user,
+                new UserLoginInfo("Google", subject, "Google"));
+            if (!linked.Succeeded)
+            {
+                return Results.Conflict(new
+                {
+                    message = string.Join("; ", linked.Errors.Select(error => error.Description)),
+                });
+            }
+        }
+
+        return Results.Ok(new GoogleLoginResponse(
+            "Bearer",
+            authorization["Bearer ".Length..].Trim(),
+            3600,
+            email));
+    }
+    finally
+    {
+        initialRegistrationGate.Release();
+    }
+});
+
+var api = app.MapGroup("/api").RequireAuthorization(apiAuthorizationPolicy);
+
+api.MapPost("/challenges", (HttpContext context, DeviceProofChallengeStore challenges) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    try
+    {
+        return Results.Ok(challenges.Create(userId));
+    }
+    catch (InvalidOperationException)
+    {
+        return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+    }
+}).RequireRateLimiting("device-challenge");
+
+api.MapPost("/devices", async (
+    RegisterDeviceRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    CancellationToken cancellationToken) =>
+{
+    var name = request.Name?.Trim();
+    var fingerprint = request.Fingerprint?.Replace(":", "", StringComparison.Ordinal).Trim();
+    var publicKeyText = request.PublicKey?.Trim();
+    if (string.IsNullOrWhiteSpace(name) || name.Length > 80 ||
+        fingerprint is null || fingerprint.Length != 64 ||
+        publicKeyText is null || publicKeyText.Length > 2048)
+    {
+        return Results.BadRequest(new { message = "Nama atau identitas perangkat tidak valid." });
+    }
+
+    byte[] publicKey;
+    try
+    {
+        publicKey = Convert.FromBase64String(publicKeyText);
+        using var ecdsa = ECDsa.Create();
+        ecdsa.ImportSubjectPublicKeyInfo(publicKey, out var bytesRead);
+        if (bytesRead != publicKey.Length ||
+            ecdsa.KeySize != 256 ||
+            ecdsa.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7")
+        {
+            return Results.BadRequest(new { message = "Kunci publik harus berupa ECDSA P-256." });
+        }
+    }
+    catch (Exception ex) when (ex is FormatException or CryptographicException)
+    {
+        return Results.BadRequest(new { message = "Kunci publik perangkat tidak valid." });
+    }
+
+    var expectedFingerprint = Convert.ToHexString(SHA256.HashData(publicKey));
+    if (!CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(expectedFingerprint),
+            Encoding.ASCII.GetBytes(fingerprint.ToUpperInvariant())))
+    {
+        return Results.BadRequest(new { message = "Fingerprint tidak cocok dengan kunci publik." });
+    }
+
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan kunci perangkat tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    if (challenge is null ||
+        !DeviceProof.Verify(publicKey, challenge, "device-enroll", expectedFingerprint, signature))
+    {
+        return Results.Unauthorized();
+    }
+
+    var device = await database.Devices.FirstOrDefaultAsync(
+        entry => entry.UserId == userId && entry.Fingerprint == expectedFingerprint,
+        cancellationToken);
+    if (device is null)
+    {
+        device = new RemoteDevice
+        {
+            UserId = userId,
+            Name = name,
+            Fingerprint = expectedFingerprint,
+            PublicKey = publicKey,
+            SupportId = await VerificationCode.CreateSupportIdAsync(database, cancellationToken),
+            CreatedAt = DateTimeOffset.UtcNow,
+            LastSeenAt = DateTimeOffset.UtcNow,
+        };
+        database.Devices.Add(device);
+    }
+    else
+    {
+        device.Name = name;
+        device.PublicKey = publicKey;
+        device.LastSeenAt = DateTimeOffset.UtcNow;
+        if (device.SupportId <= 0)
+        {
+            device.SupportId = await VerificationCode.CreateSupportIdAsync(database, cancellationToken);
+        }
+    }
+
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Ok(new DeviceResponse(
+        device.Id,
+        device.Name,
+        device.Fingerprint,
+        device.SupportId,
+        device.LastSeenAt));
+});
+
+api.MapGet("/devices", async (
+    HttpContext context,
+    RemoteDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var devices = await database.Devices
+        .Where(device => device.UserId == userId)
+        .OrderBy(device => device.Name)
+        .Select(device => new DeviceResponse(
+            device.Id,
+            device.Name,
+            device.Fingerprint,
+            device.SupportId,
+            device.LastSeenAt))
+        .ToListAsync(cancellationToken);
+    return Results.Ok(devices);
+});
+
+api.MapGet("/devices/{deviceId:guid}/support", async (
+    Guid deviceId,
+    string fingerprint,
+    HttpContext context,
+    RemoteDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var device = await database.Devices.FirstOrDefaultAsync(
+        entry => entry.Id == deviceId &&
+            entry.UserId == userId &&
+            entry.Fingerprint == normalizedFingerprint,
+        cancellationToken);
+    return device is null
+        ? Results.NotFound()
+        : Results.Ok(new SupportSettingsResponse(
+            device.Id,
+            device.SupportId,
+            device.SupportEnabled,
+            device.CodeRefreshPolicy,
+            device.CodeExpiresAtUnixMs,
+            device.VerificationCodeHash is not null));
+});
+
+api.MapPost("/devices/{deviceId:guid}/support", async (
+    Guid deviceId,
+    string fingerprint,
+    UpdateSupportSettingsRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    ScreenRelay screenRelay,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+    if (!VerificationCode.IsRefreshPolicy(request.RefreshPolicy))
+    {
+        return Results.BadRequest(new { message = "Kebijakan pembaruan kode tidak valid." });
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var device = await database.Devices.FirstOrDefaultAsync(
+        entry => entry.Id == deviceId &&
+            entry.UserId == userId &&
+            entry.Fingerprint == normalizedFingerprint,
+        cancellationToken);
+    if (device is null)
+    {
+        return Results.NotFound();
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan pengaturan dukungan tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    var enabled = request.Enabled.ToString().ToLowerInvariant();
+    var resource = $"{device.Id:N}|{enabled}|{request.RefreshPolicy}";
+    if (challenge is null ||
+        !DeviceProof.Verify(device.PublicKey, challenge, "support-settings", resource, signature))
+    {
+        return Results.Unauthorized();
+    }
+
+    device.SupportEnabled = request.Enabled;
+    device.CodeRefreshPolicy = request.RefreshPolicy;
+    List<Guid> activeSessionIds = [];
+    string? verificationCode = null;
+    if (request.Enabled)
+    {
+        var generated = VerificationCode.Create(
+            device.CodeRefreshPolicy,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        device.VerificationCodeSalt = generated.Salt;
+        device.VerificationCodeHash = generated.Hash;
+        device.CodeExpiresAtUnixMs = generated.ExpiresAtUnixMs;
+        verificationCode = generated.Code;
+    }
+    else
+    {
+        device.VerificationCodeSalt = null;
+        device.VerificationCodeHash = null;
+        device.CodeExpiresAtUnixMs = null;
+        var activeSessions = await database.Sessions
+            .Where(session => session.HostDeviceId == device.Id &&
+                session.Status == SessionStatus.Approved)
+            .ToListAsync(cancellationToken);
+        foreach (var session in activeSessions)
+        {
+            session.Status = SessionStatus.Ended;
+            session.DecidedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            activeSessionIds.Add(session.Id);
+        }
+    }
+
+    await database.SaveChangesAsync(cancellationToken);
+    foreach (var sessionId in activeSessionIds)
+    {
+        screenRelay.End(sessionId);
+    }
+
+    return Results.Ok(new SupportSettingsResponse(
+        device.Id,
+        device.SupportId,
+        device.SupportEnabled,
+        device.CodeRefreshPolicy,
+        device.CodeExpiresAtUnixMs,
+        device.VerificationCodeHash is not null,
+        verificationCode));
+});
+
+api.MapPost("/devices/{deviceId:guid}/verification-code/refresh", async (
+    Guid deviceId,
+    string fingerprint,
+    RefreshVerificationCodeRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var device = await database.Devices.FirstOrDefaultAsync(
+        entry => entry.Id == deviceId &&
+            entry.UserId == userId &&
+            entry.Fingerprint == normalizedFingerprint,
+        cancellationToken);
+    if (device is null)
+    {
+        return Results.NotFound();
+    }
+    if (!device.SupportEnabled)
+    {
+        return Results.Conflict(new { message = "Aktifkan Allow Remote Support sebelum memperbarui kode." });
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan pembaruan kode tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    if (challenge is null ||
+        !DeviceProof.Verify(
+            device.PublicKey,
+            challenge,
+            "support-code-refresh",
+            $"{device.Id:N}",
+            signature))
+    {
+        return Results.Unauthorized();
+    }
+
+    var generated = VerificationCode.Create(
+        device.CodeRefreshPolicy,
+        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    device.VerificationCodeSalt = generated.Salt;
+    device.VerificationCodeHash = generated.Hash;
+    device.CodeExpiresAtUnixMs = generated.ExpiresAtUnixMs;
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Ok(new VerificationCodeResponse(
+        generated.Code,
+        generated.ExpiresAtUnixMs,
+        device.CodeRefreshPolicy));
+});
+
+api.MapPost("/sessions", async (
+    CreateSessionRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var host = await database.Devices.FirstOrDefaultAsync(
+        device => device.Id == request.HostDeviceId && device.UserId == userId,
+        cancellationToken);
+    var controller = await database.Devices.FirstOrDefaultAsync(
+        device => device.UserId == userId &&
+            device.Fingerprint == request.ControllerFingerprint,
+        cancellationToken);
+    if (host is null || controller is null || controller.Id == host.Id)
+    {
+        return Results.BadRequest(new { message = "Perangkat host atau controller tidak valid." });
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan permintaan sesi tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    var requestResource = $"{host.Id:N}|{controller.Fingerprint}";
+    if (challenge is null ||
+        !DeviceProof.Verify(
+            controller.PublicKey,
+            challenge,
+            "session-request",
+            requestResource,
+            signature))
+    {
+        return Results.Unauthorized();
+    }
+
+    var now = DateTimeOffset.UtcNow;
+    var nowUnixMs = now.ToUnixTimeMilliseconds();
+    var pending = await database.Sessions.AnyAsync(
+        session => session.HostDeviceId == host.Id &&
+            session.ControllerDeviceId == controller.Id &&
+            session.Status == SessionStatus.Pending &&
+            session.ExpiresAtUnixMs > nowUnixMs,
+        cancellationToken);
+    if (pending)
+    {
+        return Results.Conflict(new { message = "Permintaan koneksi yang sama masih menunggu persetujuan." });
+    }
+
+    var trusted = await database.TrustedControllerGrants.AnyAsync(
+        grant => grant.HostDeviceId == host.Id &&
+            grant.ControllerDeviceId == controller.Id,
+        cancellationToken);
+    if (trusted && await database.Sessions.AnyAsync(
+            session => session.HostDeviceId == host.Id &&
+                session.Status == SessionStatus.Approved &&
+                session.ExpiresAtUnixMs > nowUnixMs,
+            cancellationToken))
+    {
+        return Results.Conflict(new { message = "Host sedang memiliki sesi aktif." });
+    }
+
+    var session = new RemoteSession
+    {
+        HostDeviceId = host.Id,
+        ControllerDeviceId = controller.Id,
+        Status = trusted ? SessionStatus.Approved : SessionStatus.Pending,
+        RequestedAtUnixMs = nowUnixMs,
+        ExpiresAtUnixMs = now.AddMinutes(2).ToUnixTimeMilliseconds(),
+        DecidedAtUnixMs = trusted ? nowUnixMs : null,
+        TrustedAutoApproved = trusted,
+    };
+    database.Sessions.Add(session);
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Accepted($"/api/sessions/{session.Id}", new SessionResponse(
+        session.Id,
+        session.Status.ToString(),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.RequestedAtUnixMs),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs)));
+});
+
+api.MapPost("/sessions/support", async (
+    CreateSupportSessionRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+    if (request.HostSupportId is < 100_000_000 or > 999_999_999)
+    {
+        return Results.BadRequest(new { message = "Device ID tidak valid." });
+    }
+
+    var controllerFingerprint = request.ControllerFingerprint
+        .Replace(":", "", StringComparison.Ordinal)
+        .ToUpperInvariant();
+    var verificationCode = request.VerificationCode.Trim().ToUpperInvariant();
+    var host = await database.Devices.FirstOrDefaultAsync(
+        device => device.SupportId == request.HostSupportId &&
+            device.UserId == userId &&
+            device.SupportEnabled,
+        cancellationToken);
+    var controller = await database.Devices.FirstOrDefaultAsync(
+        device => device.UserId == userId &&
+            device.Fingerprint == controllerFingerprint,
+        cancellationToken);
+    if (host is null || controller is null || controller.Id == host.Id)
+    {
+        return Results.BadRequest(new { message = "Perangkat tidak ditemukan pada akun ini atau Remote Support tidak aktif." });
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan permintaan dukungan tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    var resource = $"{host.SupportId}|{controller.Fingerprint}|{verificationCode}";
+    if (challenge is null ||
+        !DeviceProof.Verify(
+            controller.PublicKey,
+            challenge,
+            "support-session-request",
+            resource,
+            signature))
+    {
+        return Results.Unauthorized();
+    }
+    if (!VerificationCode.Verify(host, verificationCode, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+    {
+        return Results.Unauthorized();
+    }
+
+    var activeSession = await database.Sessions.AnyAsync(
+        session => session.HostDeviceId == host.Id && session.Status == SessionStatus.Approved,
+        cancellationToken);
+    if (activeSession)
+    {
+        return Results.Conflict(new { message = "Host sedang memiliki sesi Remote Support aktif." });
+    }
+
+    var now = DateTimeOffset.UtcNow;
+    var nowUnixMs = now.ToUnixTimeMilliseconds();
+    var session = new RemoteSession
+    {
+        HostDeviceId = host.Id,
+        ControllerDeviceId = controller.Id,
+        Status = SessionStatus.Approved,
+        RequestedAtUnixMs = nowUnixMs,
+        ExpiresAtUnixMs = now.AddDays(1).ToUnixTimeMilliseconds(),
+        DecidedAtUnixMs = nowUnixMs,
+    };
+    host.LastSeenAt = now;
+    controller.LastSeenAt = now;
+    database.Sessions.Add(session);
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Accepted($"/api/sessions/{session.Id}", new SessionResponse(
+        session.Id,
+        session.Status.ToString(),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.RequestedAtUnixMs),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs)));
+}).RequireRateLimiting("session-request");
+
+api.MapGet("/sessions/active", async (
+    string fingerprint,
+    HttpContext context,
+    RemoteDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var active = await database.Sessions
+        .Where(session => session.HostDevice.UserId == userId &&
+            session.HostDevice.Fingerprint == normalizedFingerprint &&
+            session.HostDevice.SupportEnabled &&
+            session.Status == SessionStatus.Approved)
+        .OrderBy(session => session.RequestedAtUnixMs)
+        .Select(session => new ActiveSessionResponse(
+            session.Id,
+            session.ControllerDevice.Name,
+            session.RequestedAtUnixMs))
+        .ToListAsync(cancellationToken);
+    return Results.Ok(active);
+});
+
+api.MapGet("/sessions/pending", async (
+    string fingerprint,
+    HttpContext context,
+    RemoteDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var pending = await database.Sessions
+        .Where(session => session.HostDevice.UserId == userId &&
+            session.HostDevice.Fingerprint == normalizedFingerprint &&
+            session.Status == SessionStatus.Pending &&
+            session.ExpiresAtUnixMs > nowUnixMs)
+        .OrderBy(session => session.RequestedAtUnixMs)
+        .Select(session => new PendingSessionResponse(
+            session.Id,
+            session.ControllerDevice.Name,
+            session.ControllerDevice.Fingerprint,
+            DateTimeOffset.FromUnixTimeMilliseconds(session.RequestedAtUnixMs),
+            DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs)))
+        .ToListAsync(cancellationToken);
+    return Results.Ok(pending);
+});
+
+api.MapGet("/sessions/trusted-active", async (
+    string fingerprint,
+    HttpContext context,
+    RemoteDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    var active = await database.Sessions
+        .Where(session => session.HostDevice.UserId == userId &&
+            session.HostDevice.Fingerprint == normalizedFingerprint &&
+            session.TrustedAutoApproved &&
+            session.Status == SessionStatus.Approved &&
+            session.ExpiresAtUnixMs > nowUnixMs)
+        .OrderBy(session => session.RequestedAtUnixMs)
+        .Select(session => new ActiveSessionResponse(
+            session.Id,
+            session.ControllerDevice.Name,
+            session.RequestedAtUnixMs))
+        .ToListAsync(cancellationToken);
+    return Results.Ok(active);
+});
+
+api.MapGet("/trusted-controllers", async (
+    string fingerprint,
+    HttpContext context,
+    RemoteDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var host = await database.Devices.FirstOrDefaultAsync(
+        device => device.UserId == userId && device.Fingerprint == normalizedFingerprint,
+        cancellationToken);
+    if (host is null)
+    {
+        return Results.NotFound();
+    }
+
+    var trustedControllers = await database.TrustedControllerGrants
+        .Where(grant => grant.HostDeviceId == host.Id)
+        .Join(
+            database.Devices,
+            grant => grant.ControllerDeviceId,
+            controller => controller.Id,
+            (grant, controller) => new { Grant = grant, Controller = controller })
+        .Where(entry => entry.Controller.UserId == userId)
+        .OrderBy(entry => entry.Controller.Name)
+        .Select(entry => new TrustedControllerResponse(
+            entry.Controller.Name,
+            entry.Controller.Fingerprint,
+            entry.Grant.GrantedAtUnixMs))
+        .ToListAsync(cancellationToken);
+    return Results.Ok(trustedControllers);
+});
+
+api.MapPost("/trusted-controllers/revoke", async (
+    string fingerprint,
+    RevokeTrustedControllerRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    ScreenRelay screenRelay,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var hostFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var controllerFingerprint = request.ControllerFingerprint?
+        .Replace(":", "", StringComparison.Ordinal)
+        .ToUpperInvariant();
+    if (string.IsNullOrWhiteSpace(controllerFingerprint) || controllerFingerprint.Length != 64)
+    {
+        return Results.BadRequest(new { message = "Fingerprint Controller tidak valid." });
+    }
+    var host = await database.Devices.FirstOrDefaultAsync(
+        device => device.UserId == userId && device.Fingerprint == hostFingerprint,
+        cancellationToken);
+    var controller = await database.Devices.FirstOrDefaultAsync(
+        device => device.UserId == userId && device.Fingerprint == controllerFingerprint,
+        cancellationToken);
+    if (host is null || controller is null)
+    {
+        return Results.NotFound();
+    }
+
+    var grant = await database.TrustedControllerGrants.FirstOrDefaultAsync(
+        entry => entry.HostDeviceId == host.Id &&
+            entry.ControllerDeviceId == controller.Id,
+        cancellationToken);
+    if (grant is null)
+    {
+        return Results.NotFound();
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan pencabutan izin tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    var resource = $"{hostFingerprint}|{controllerFingerprint}";
+    if (challenge is null ||
+        !DeviceProof.Verify(
+            host.PublicKey,
+            challenge,
+            "trusted-controller-revoke",
+            resource,
+            signature))
+    {
+        return Results.Unauthorized();
+    }
+
+    var activeSessions = await database.Sessions
+        .Include(session => session.HostDevice)
+        .Where(session => session.HostDeviceId == host.Id &&
+            session.ControllerDeviceId == controller.Id &&
+            session.Status == SessionStatus.Approved)
+        .ToListAsync(cancellationToken);
+    database.TrustedControllerGrants.Remove(grant);
+    foreach (var session in activeSessions)
+    {
+        SessionLifecycle.MarkEnded(session);
+    }
+
+    await database.SaveChangesAsync(cancellationToken);
+    foreach (var session in activeSessions)
+    {
+        screenRelay.End(session.Id);
+    }
+
+    return Results.NoContent();
+});
+
+api.MapPost("/sessions/{sessionId:guid}/decision", async (
+    Guid sessionId,
+    string fingerprint,
+    DecideSessionRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var session = await database.Sessions
+        .Include(entry => entry.HostDevice)
+        .FirstOrDefaultAsync(entry =>
+            entry.Id == sessionId &&
+            entry.HostDevice.UserId == userId &&
+            entry.HostDevice.Fingerprint == fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant(),
+            cancellationToken);
+    if (session is null)
+    {
+        return Results.NotFound();
+    }
+    if (request.TrustController && !request.Approved)
+    {
+        return Results.BadRequest(new { message = "Controller hanya dapat dipercaya saat sesi disetujui." });
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan keputusan tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    var decision = request.Approved ? "approve" : "reject";
+    var decisionResource = request.TrustController
+        ? $"{session.Id:N}|{decision}|{session.HostDevice.Fingerprint}|trust:1"
+        : $"{session.Id:N}|{decision}|{session.HostDevice.Fingerprint}";
+    if (challenge is null ||
+        !DeviceProof.Verify(
+            session.HostDevice.PublicKey,
+            challenge,
+            "session-decision",
+            decisionResource,
+            signature))
+    {
+        return Results.Unauthorized();
+    }
+
+    if (session.Status != SessionStatus.Pending ||
+        session.ExpiresAtUnixMs <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+    {
+        return Results.Conflict(new { message = "Permintaan sesi sudah kedaluwarsa atau sudah diproses." });
+    }
+
+    session.Status = request.Approved ? SessionStatus.Approved : SessionStatus.Rejected;
+    session.DecidedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    if (request.TrustController)
+    {
+        session.TrustedAutoApproved = false;
+        var existingGrant = await database.TrustedControllerGrants.AnyAsync(
+            grant => grant.HostDeviceId == session.HostDeviceId &&
+                grant.ControllerDeviceId == session.ControllerDeviceId,
+            cancellationToken);
+        if (!existingGrant)
+        {
+            database.TrustedControllerGrants.Add(new TrustedControllerGrant
+            {
+                HostDeviceId = session.HostDeviceId,
+                ControllerDeviceId = session.ControllerDeviceId,
+                GrantedAtUnixMs = session.DecidedAtUnixMs.Value,
+            });
+        }
+    }
+
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Ok(new SessionResponse(
+        session.Id,
+        session.Status.ToString(),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.RequestedAtUnixMs),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs)));
+});
+
+api.MapGet("/sessions/{sessionId:guid}", async (
+    Guid sessionId,
+    HttpContext context,
+    RemoteDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var session = await database.Sessions
+        .Where(entry => entry.Id == sessionId &&
+            (entry.HostDevice.UserId == userId || entry.ControllerDevice.UserId == userId))
+        .Select(entry => new SessionResponse(
+            entry.Id,
+            entry.Status.ToString(),
+            DateTimeOffset.FromUnixTimeMilliseconds(entry.RequestedAtUnixMs),
+            DateTimeOffset.FromUnixTimeMilliseconds(entry.ExpiresAtUnixMs)))
+        .FirstOrDefaultAsync(cancellationToken);
+    return session is null ? Results.NotFound() : Results.Ok(session);
+});
+
+api.MapPost("/sessions/{sessionId:guid}/end", async (
+    Guid sessionId,
+    string fingerprint,
+    EndSessionRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    ScreenRelay screenRelay,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+    if (request.Role is not ("host" or "controller"))
+    {
+        return Results.BadRequest(new { message = "Peran perangkat tidak valid." });
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var session = await database.Sessions
+        .Include(entry => entry.HostDevice)
+        .Include(entry => entry.ControllerDevice)
+        .FirstOrDefaultAsync(entry =>
+            entry.Id == sessionId &&
+            entry.HostDevice.UserId == userId &&
+            entry.ControllerDevice.UserId == userId,
+            cancellationToken);
+    if (session is null)
+    {
+        return Results.NotFound();
+    }
+
+    var device = request.Role == "host" ? session.HostDevice : session.ControllerDevice;
+    if (!string.Equals(device.Fingerprint, normalizedFingerprint, StringComparison.Ordinal))
+    {
+        return Results.Unauthorized();
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan penghentian sesi tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    var resource = $"{session.Id:N}|{request.Role}|{normalizedFingerprint}";
+    if (challenge is null ||
+        !DeviceProof.Verify(device.PublicKey, challenge, "session-end", resource, signature))
+    {
+        return Results.Unauthorized();
+    }
+    if (session.Status == SessionStatus.Approved)
+    {
+        await SessionLifecycle.EndApprovedAsync(database, session, screenRelay, cancellationToken);
+    }
+    else if (session.Status == SessionStatus.Pending)
+    {
+        session.Status = SessionStatus.Ended;
+        session.DecidedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        await database.SaveChangesAsync(cancellationToken);
+    }
+
+    return Results.Ok(new SessionResponse(
+        session.Id,
+        session.Status.ToString(),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.RequestedAtUnixMs),
+        DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs)));
+});
+
+api.MapGet("/sessions/{sessionId:guid}/screen", async (
+    Guid sessionId,
+    string role,
+    string fingerprint,
+    Guid challengeId,
+    string signature,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    ScreenRelay screenRelay,
+    ILogger<ScreenRelay> logger,
+    CancellationToken cancellationToken) =>
+{
+    if (!context.WebSockets.IsWebSocketRequest)
+    {
+        return Results.BadRequest(new { message = "Koneksi layar harus menggunakan WebSocket." });
+    }
+    if (role is not ("host" or "controller"))
+    {
+        return Results.BadRequest(new { message = "Peran perangkat tidak valid." });
+    }
+
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var normalizedFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var session = await database.Sessions
+        .Include(entry => entry.HostDevice)
+        .Include(entry => entry.ControllerDevice)
+        .FirstOrDefaultAsync(entry =>
+            entry.Id == sessionId &&
+            entry.Status == SessionStatus.Approved &&
+            entry.HostDevice.UserId == userId &&
+            entry.ControllerDevice.UserId == userId,
+            cancellationToken);
+    if (session is null)
+    {
+        return Results.NotFound();
+    }
+
+    var device = role == "host" ? session.HostDevice : session.ControllerDevice;
+    if (!string.Equals(device.Fingerprint, normalizedFingerprint, StringComparison.Ordinal))
+    {
+        return Results.Unauthorized();
+    }
+
+    byte[] proofSignature;
+    try
+    {
+        proofSignature = Convert.FromBase64String(signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan koneksi layar tidak valid." });
+    }
+
+    var challenge = challenges.Consume(challengeId, userId);
+    var resource = $"{session.Id:N}|{role}|{normalizedFingerprint}";
+    if (challenge is null ||
+        !DeviceProof.Verify(
+            device.PublicKey,
+            challenge,
+            "screen-connect",
+            resource,
+            proofSignature))
+    {
+        return Results.Unauthorized();
+    }
+
+    using var socket = await context.WebSockets.AcceptWebSocketAsync();
+    var joined = true;
+    try
+    {
+        await screenRelay.JoinAsync(session.Id, role, socket, cancellationToken);
+    }
+    catch (InvalidOperationException)
+    {
+        joined = false;
+        if (socket.State == System.Net.WebSockets.WebSocketState.Open)
+        {
+            await socket.CloseAsync(
+                System.Net.WebSockets.WebSocketCloseStatus.PolicyViolation,
+                "A session endpoint is already connected.",
+                CancellationToken.None);
+        }
+    }
+    catch (System.Net.WebSockets.WebSocketException ex)
+    {
+        logger.LogInformation(ex, "Screen relay ended for session {SessionId}.", sessionId);
+    }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+        logger.LogDebug("Screen relay request ended for session {SessionId}.", sessionId);
+    }
+    finally
+    {
+        if (joined)
+        {
+            await SessionLifecycle.EndApprovedAsync(database, session, screenRelay, CancellationToken.None);
+        }
+    }
+    return Results.Empty;
+});
+
+app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
+
+app.Run();
+
+static bool IsValidGoogleCodeVerifier(string? verifier) =>
+    verifier is { Length: >= 43 and <= 128 } &&
+    verifier.All(character =>
+        char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '~');

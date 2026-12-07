@@ -1,0 +1,6 @@
+@NexaRemote.Server_HostAddress = http://localhost:5064
+
+GET {{NexaRemote.Server_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

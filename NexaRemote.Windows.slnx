@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/server/">
+    <Project Path="server/NexaRemote.Server.csproj" />
+  </Folder>
+  <Folder Name="/windows-app/">
+    <Project Path="windows-app/NexaRemote.App.csproj" />
+  </Folder>
+  <Folder Name="/windows-shared/">
+    <Project Path="windows-shared/NexaRemote.Windows.Shared.csproj" />
+  </Folder>
+</Solution>

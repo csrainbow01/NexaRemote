@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101a30">
+    <meta name="description" content="Nexa Remote untuk melihat layar komputer Windows dari jarak jauh dengan persetujuan Host.">
+    <title>Nexa Remote — Unduh</title>
+    <style>
+      :root { color-scheme: light; font-family: Inter, "Segoe UI", Arial, sans-serif; background: #f3f6fb; color: #17243b; }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      header { padding: 22px max(24px, calc((100% - 1080px) / 2)); background: #101a30; color: #fff; }
+      header a { color: inherit; text-decoration: none; font-size: 19px; font-weight: 750; letter-spacing: -.03em; }
+      main { max-width: 1080px; margin: 0 auto; padding: 72px 24px 48px; }
+      .hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(260px, .7fr); gap: 48px; align-items: center; }
+      .eyebrow { color: #4769be; font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+      h1 { margin: 12px 0 18px; font-size: clamp(38px, 6vw, 64px); line-height: 1.02; letter-spacing: -.055em; }
+      .lead { max-width: 610px; color: #5c6880; font-size: 18px; line-height: 1.7; }
+      .download-card, .info-card { padding: 26px; border: 1px solid #e0e6f0; border-radius: 20px; background: #fff; box-shadow: 0 16px 40px #17243b0d; }
+      .download-card h2, .info-card h2 { margin: 0 0 12px; font-size: 19px; }
+      .download-card p, .info-card p, li { color: #5c6880; line-height: 1.65; }
+      .download { display: block; margin-top: 20px; padding: 14px 18px; border-radius: 12px; background: #315ed0; color: #fff; text-align: center; text-decoration: none; font-weight: 750; }
+      .download[hidden] { display: none; }
+      .build { margin: 12px 0 0; font-size: 13px; text-align: center; }
+      .notes { margin-top: 12px; white-space: pre-wrap; font-size: 13px; }
+      .details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 42px; }
+      .warning { margin-top: 28px; padding: 16px 18px; border-left: 4px solid #e1a33a; border-radius: 8px; background: #fff8e9; color: #705522; line-height: 1.6; }
+      footer { padding: 22px 24px; color: #7a8497; text-align: center; font-size: 13px; }
+      @media (max-width: 760px) { .hero, .details { grid-template-columns: 1fr; } main { padding-top: 44px; } }
+    </style>
+  </head>
+  <body>
+    <header><a href="/">CSLINK <span aria-hidden="true">/</span> Nexa Remote</a></header>
+    <main>
+      <section class="hero">
+        <div>
+          <div class="eyebrow">Remote access for Windows</div>
+          <h1>Lihat layar dari jarak jauh.</h1>
+          <p class="lead">Nexa Remote membantu Anda melihat layar komputer Windows lain setelah Host menyetujui sesi. Satu aplikasi dapat digunakan sebagai Host maupun Controller.</p>
+        </div>
+        <aside class="download-card">
+          <h2>Unduh untuk Windows</h2>
+          <p id="updateStatus" role="status">Memeriksa versi terbaru…</p>
+          <a class="download" id="downloadLink" href="#" hidden>Unduh installer</a>
+          <p class="build" id="buildNumber"></p>
+          <p class="notes" id="releaseNotes"></p>
+        </aside>
+      </section>
+      <section class="details">
+        <article class="info-card">
+          <h2>Persetujuan Host</h2>
+          <p>Sesi layar akun memerlukan persetujuan di komputer Host. Controller tepercaya dapat disetujui otomatis sampai izinnya dicabut dari pengaturan keamanan Host.</p>
+        </article>
+        <article class="info-card">
+          <h2>Status fitur</h2>
+          <p>Nexa Remote masih dalam tahap pengembangan. Kendali keyboard/mouse, audio, transfer file, P2P, dan enkripsi end-to-end belum tersedia.</p>
+        </article>
+      </section>
+      <p class="warning">Installer saat ini tidak ditandatangani dengan sertifikat Authenticode. Windows dapat menampilkan peringatan penerbit tidak dikenal. Pastikan Anda mengunduhnya dari cslink.web.id.</p>
+    </main>
+    <footer>CSLINK · Nexa Remote</footer>
+    <script>
+      const status = document.getElementById("updateStatus");
+      const link = document.getElementById("downloadLink");
+      fetch("./latest.json", { cache: "no-store" })
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json();
+        })
+        .then((release) => {
+          const url = new URL(release.downloadUrl, window.location.href);
+          if (url.origin !== window.location.origin || !url.pathname.startsWith("/nexa-remote/releases/")) {
+            throw new Error("Lokasi installer tidak valid.");
+          }
+          status.textContent = `Versi ${release.version}`;
+          link.href = url.href;
+          link.hidden = false;
+          document.getElementById("buildNumber").textContent = `Build ${release.buildNumber}`;
+          document.getElementById("releaseNotes").textContent = release.releaseNotes;
+        })
+        .catch(() => {
+          status.textContent = "Informasi unduhan belum tersedia. Silakan coba lagi nanti.";
+        });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f7fb" />
+    <title>Nexa Remote — Dashboard</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#" aria-label="Nexa Remote beranda">
+          <span class="brand-mark">N</span>
+          <span>Nexa<span class="brand-light">Remote</span></span>
+        </a>
+        <div class="workspace-label">WORKSPACE</div>
+        <nav class="main-nav" aria-label="Navigasi utama">
+          <button class="nav-link active" data-page="overview"><span class="nav-icon">⌂</span>Ringkasan</button>
+          <button class="nav-link" data-page="devices"><span class="nav-icon">▣</span>Perangkat <span class="nav-count">4</span></button>
+          <button class="nav-link" data-page="sessions"><span class="nav-icon">◷</span>Sesi</button>
+          <button class="nav-link" data-page="transfers"><span class="nav-icon">⇄</span>Transfer file</button>
+        </nav>
+        <div class="workspace-label security-label">PREFERENSI</div>
+        <nav class="main-nav" aria-label="Pengaturan">
+          <button class="nav-link" data-page="security"><span class="nav-icon">⬡</span>Keamanan</button>
+          <button class="nav-link" data-page="settings"><span class="nav-icon">⚙</span>Pengaturan</button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="help-card">
+            <span class="help-icon">✦</span>
+            <strong>Butuh bantuan?</strong>
+            <p>Pelajari cara menghubungkan perangkat dengan aman.</p>
+            <button class="text-button" data-demo="Panduan bantuan">Buka panduan <span>↗</span></button>
+          </div>
+          <button class="profile-button">
+            <span class="avatar">RS</span>
+            <span class="profile-copy"><strong>Ratu Sikumbang</strong><small>Personal workspace</small></span>
+            <span class="profile-menu">···</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <button class="menu-button" id="menuButton" aria-label="Buka navigasi">☰</button>
+          <div class="breadcrumbs">Workspace <span>/</span> <strong id="breadcrumb">Ringkasan</strong></div>
+          <div class="topbar-actions">
+            <span class="demo-pill"><span></span> PROTOTIPE</span>
+            <button class="icon-button notification-button" aria-label="Notifikasi" data-demo="Notifikasi">♧<i></i></button>
+            <span class="avatar top-avatar">RS</span>
+          </div>
+        </header>
+
+        <div class="page-wrap">
+          <div class="prototype-note"><span>ⓘ</span><span><strong>Mode prototipe.</strong> Belum ada koneksi atau kendali perangkat yang aktif. Semua aksi hanya simulasi antarmuka.</span></div>
+
+          <section class="page active" id="page-overview">
+            <div class="page-heading heading-row">
+              <div><p class="eyebrow">SENIN, 7 DESEMBER 2026</p><h1>Selamat datang, Ratu <span>✦</span></h1><p class="subheading">Kelola perangkat dan tinjau status workspace Anda.</p></div>
+              <button class="primary-button" data-demo="Mulai sesi">＋ <span>Mulai sesi</span></button>
+            </div>
+            <div class="stats-grid">
+              <article class="stat-card"><div class="stat-top"><span>Perangkat terdaftar</span><span class="stat-icon blue">▣</span></div><strong>04</strong><small><span class="status-dot green-dot"></span> Semua perangkat milik Anda</small></article>
+              <article class="stat-card"><div class="stat-top"><span>Sesi aktif</span><span class="stat-icon purple">◷</span></div><strong>00</strong><small>Tidak ada sesi yang berjalan</small></article>
+              <article class="stat-card"><div class="stat-top"><span>Transfer bulan ini</span><span class="stat-icon orange">⇄</span></div><strong>0 <em>file</em></strong><small>Riwayat transfer lokal kosong</small></article>
+              <article class="stat-card"><div class="stat-top"><span>Status keamanan</span><span class="stat-icon green">⬡</span></div><strong class="status-review">Tinjau</strong><small>Protokol keamanan belum aktif</small></article>
+            </div>
+
+            <div class="section-heading"><div><h2>Perangkat Anda</h2><p>Perangkat contoh untuk pratinjau dashboard</p></div><button class="text-button" data-page="devices">Lihat semua <span>→</span></button></div>
+            <div class="device-grid">
+              <article class="device-card">
+                <div class="device-head"><div class="device-art windows-art">▰</div><span class="device-status offline">● Offline</span></div>
+                <div class="device-info"><h3>PC Kantor</h3><p>Windows 11 Pro <span>·</span> Jakarta</p></div>
+                <div class="device-meta"><span>Terakhir terlihat</span><span>2 jam lalu</span></div>
+                <button class="outline-button" data-demo="PC Kantor">Detail perangkat <span>→</span></button>
+              </article>
+              <article class="device-card">
+                <div class="device-head"><div class="device-art android-art">▯</div><span class="device-status online">● Online</span></div>
+                <div class="device-info"><h3>Galaxy S24</h3><p>Android 15 <span>·</span> Jakarta</p></div>
+                <div class="device-meta"><span>Terakhir terlihat</span><span>Baru saja</span></div>
+                <button class="outline-button" data-demo="Galaxy S24">Detail perangkat <span>→</span></button>
+              </article>
+              <article class="device-card">
+                <div class="device-head"><div class="device-art mac-art">▰</div><span class="device-status offline">● Offline</span></div>
+                <div class="device-info"><h3>MacBook Air</h3><p>macOS Sequoia <span>·</span> Bandung</p></div>
+                <div class="device-meta"><span>Terakhir terlihat</span><span>Kemarin</span></div>
+                <button class="outline-button" data-demo="MacBook Air">Detail perangkat <span>→</span></button>
+              </article>
+            </div>
+
+            <div class="bottom-grid">
+              <section class="panel activity-panel"><div class="panel-heading"><div><h2>Aktivitas terbaru</h2><p>Ringkasan aktivitas workspace</p></div><button class="more-button" aria-label="Lainnya" data-demo="Aktivitas">···</button></div>
+                <div class="empty-state"><div class="empty-illustration">◷</div><strong>Belum ada aktivitas</strong><span>Aktivitas sesi dan transfer akan muncul di sini.</span></div>
+              </section>
+              <section class="panel quick-panel"><div class="panel-heading"><div><h2>Akses cepat</h2><p>Jelajahi pengaturan prototipe</p></div></div>
+                <button class="quick-link" data-page="settings"><span class="quick-icon blue">◈</span><span><strong>Kualitas streaming</strong><small>Resolusi, FPS, dan bitrate</small></span><b>→</b></button>
+                <button class="quick-link" data-page="security"><span class="quick-icon green">⬡</span><span><strong>Keamanan & privasi</strong><small>Periksa rancangan perlindungan</small></span><b>→</b></button>
+                <button class="quick-link" data-page="devices"><span class="quick-icon purple">▤</span><span><strong>Tambah perangkat</strong><small>Pelajari proses pendaftaran</small></span><b>→</b></button>
+              </section>
+            </div>
+          </section>
+
+          <section class="page" id="page-devices">
+            <div class="page-heading heading-row"><div><p class="eyebrow">WORKSPACE</p><h1>Perangkat</h1><p class="subheading">Kelola perangkat tepercaya yang terdaftar di workspace.</p></div><button class="primary-button" data-demo="Tambah perangkat">＋ <span>Tambah perangkat</span></button></div>
+            <div class="toolbar"><label class="search-box"><span>⌕</span><input id="deviceSearch" type="search" placeholder="Cari perangkat..." /></label><button class="filter-button" data-demo="Filter perangkat">☷ <span>Filter</span></button></div>
+            <div class="device-grid all-devices">
+              <article class="device-card searchable" data-name="pc kantor windows jakarta"><div class="device-head"><div class="device-art windows-art">▰</div><span class="device-status offline">● Offline</span></div><div class="device-info"><h3>PC Kantor</h3><p>Windows 11 Pro <span>·</span> Jakarta</p></div><div class="device-meta"><span>Terakhir terlihat</span><span>2 jam lalu</span></div><button class="outline-button" data-demo="PC Kantor">Detail perangkat <span>→</span></button></article>
+              <article class="device-card searchable" data-name="galaxy s24 android jakarta"><div class="device-head"><div class="device-art android-art">▯</div><span class="device-status online">● Online</span></div><div class="device-info"><h3>Galaxy S24</h3><p>Android 15 <span>·</span> Jakarta</p></div><div class="device-meta"><span>Terakhir terlihat</span><span>Baru saja</span></div><button class="outline-button" data-demo="Galaxy S24">Detail perangkat <span>→</span></button></article>
+              <article class="device-card searchable" data-name="macbook air macos bandung"><div class="device-head"><div class="device-art mac-art">▰</div><span class="device-status offline">● Offline</span></div><div class="device-info"><h3>MacBook Air</h3><p>macOS Sequoia <span>·</span> Bandung</p></div><div class="device-meta"><span>Terakhir terlihat</span><span>Kemarin</span></div><button class="outline-button" data-demo="MacBook Air">Detail perangkat <span>→</span></button></article>
+              <article class="device-card searchable" data-name="linux home linux surabaya"><div class="device-head"><div class="device-art linux-art">⌘</div><span class="device-status offline">● Offline</span></div><div class="device-info"><h3>Linux Home</h3><p>Ubuntu 24.04 <span>·</span> Surabaya</p></div><div class="device-meta"><span>Terakhir terlihat</span><span>3 hari lalu</span></div><button class="outline-button" data-demo="Linux Home">Detail perangkat <span>→</span></button></article>
+              <div class="no-results" id="noResults">Tidak ada perangkat yang cocok dengan pencarian.</div>
+            </div>
+            <div class="notice-card"><span>ⓘ</span><p><strong>Perangkat contoh.</strong> Data di atas hanya untuk pratinjau. Pendaftaran perangkat belum terhubung ke layanan apa pun.</p></div>
+          </section>
+
+          <section class="page" id="page-sessions">
+            <div class="page-heading heading-row"><div><p class="eyebrow">WORKSPACE</p><h1>Sesi</h1><p class="subheading">Tinjau sesi remote yang tercatat di workspace.</p></div><button class="primary-button" data-demo="Mulai sesi">＋ <span>Mulai sesi</span></button></div>
+            <div class="panel sessions-panel"><div class="table-toolbar"><div><h2>Riwayat sesi</h2><p>Daftar sesi akan tersedia setelah layanan diimplementasikan.</p></div><button class="filter-button" data-demo="Filter sesi">☷ <span>Filter</span></button></div><div class="empty-state"><div class="empty-illustration">◷</div><strong>Belum ada sesi</strong><span>Tidak ada sesi aktif maupun riwayat sesi dalam prototipe ini.</span></div></div>
+          </section>
+
+          <section class="page" id="page-transfers">
+            <div class="page-heading heading-row"><div><p class="eyebrow">WORKSPACE</p><h1>Transfer file</h1><p class="subheading">Rancangan ruang transfer file antar perangkat.</p></div><button class="primary-button" data-demo="Pilih file">↑ <span>Pilih file</span></button></div>
+            <div class="transfer-drop panel"><div class="upload-icon">↑</div><h2>Transfer belum tersedia</h2><p>Transfer file belum diimplementasikan. Jangan pilih atau unggah file pada prototipe ini.</p><button class="outline-button" data-demo="Pilih file">Pilih file <span>→</span></button></div>
+            <div class="panel transfer-security"><span class="quick-icon green">⬡</span><div><strong>Perlindungan transfer</strong><p>Enkripsi clipboard dan file transfer tercantum sebagai kebutuhan rancangan, belum menjadi fitur aktif.</p></div><span class="feature-state">Rancangan</span></div>
+          </section>
+
+          <section class="page" id="page-security">
+            <div class="page-heading"><p class="eyebrow">PREFERENSI</p><h1>Keamanan & privasi</h1><p class="subheading">Status rancangan keamanan. Tidak ada enkripsi atau koneksi yang aktif pada prototipe.</p></div>
+            <div class="security-banner"><span class="security-shield">⬡</span><div><strong>Fitur keamanan belum diimplementasikan</strong><p>Jangan gunakan prototipe ini untuk mengirim data atau mengakses perangkat.</p></div><span class="feature-state warning-state">Belum aktif</span></div>
+            <div class="feature-grid">
+              <section class="panel feature-panel"><h2>Perlindungan koneksi</h2><p class="panel-description">Persyaratan untuk desain protokol jaringan.</p>
+                <div class="feature-row"><span>Enkripsi end-to-end (E2EE)</span><b>Belum aktif</b></div><div class="feature-row"><span>Enkripsi media (video, audio, input)</span><b>Belum aktif</b></div><div class="feature-row"><span>Enkripsi signaling</span><b>Belum aktif</b></div><div class="feature-row"><span>Algoritma media & protokol pertukaran kunci</span><b>Belum ditentukan</b></div><div class="feature-row"><span>Perfect Forward Secrecy & ephemeral keys</span><b>Belum aktif</b></div><div class="feature-row"><span>Mutual authentication & certificate pinning</span><b>Belum aktif</b></div><div class="feature-row"><span>Replay protection</span><b>Belum aktif</b></div>
+              </section>
+              <section class="panel feature-panel"><h2>Privasi & data</h2><p class="panel-description">Kontrol yang harus ditinjau sebelum implementasi.</p>
+                <div class="feature-row"><span>Clipboard & file transfer terenkripsi</span><b>Belum aktif</b></div><div class="feature-row"><span>Kunci disimpan di perangkat lokal</span><b>Belum dirancang</b></div><div class="feature-row"><span>Persetujuan eksplisit setiap sesi</span><b>Persyaratan</b></div><div class="feature-row"><span>Indikator sesi terlihat di perangkat host</span><b>Persyaratan</b></div><div class="feature-row"><span>Log dan pencabutan akses</span><b>Belum dirancang</b></div>
+              </section>
+            </div>
+          </section>
+
+          <section class="page" id="page-settings">
+            <div class="page-heading"><p class="eyebrow">PREFERENSI</p><h1>Pengaturan</h1><p class="subheading">Konfigurasi di bawah ini hanya contoh visual dan tidak memengaruhi perangkat.</p></div>
+            <div class="settings-layout">
+              <div class="settings-tabs"><a href="#streaming">Streaming</a><a href="#viewing">Tampilan</a><a href="#controls">Kontrol</a><a href="#connections">Koneksi</a><a href="#platforms">Platform</a></div>
+              <div class="settings-content">
+                <section class="panel settings-panel" id="streaming"><h2>Kualitas streaming</h2><p class="panel-description">Pilihan desain media; belum terhubung ke encoder.</p>
+                  <label class="setting-row"><span><strong>Resolusi maksimum</strong><small>Target resolusi tampilan remote</small></span><select><option>4K (2160p)</option><option>1440p</option><option>1080p</option></select></label>
+                  <label class="setting-row"><span><strong>Frame rate maksimum</strong><small>FPS target untuk sesi</small></span><select><option>30 FPS</option><option>60 FPS</option></select></label>
+                  <label class="setting-row"><span><strong>Bitrate</strong><small>Atur otomatis atau pilih nilai khusus</small></span><select id="bitrateMode"><option value="auto">Otomatis</option><option value="custom">Kustom</option></select></label>
+                  <label class="setting-row custom-bitrate hidden" id="customBitrate"><span><strong>Bitrate kustom</strong><small>Nilai simulasi (Mbps)</small></span><input type="number" min="1" max="100" value="25" /></label>
+                  <div class="setting-row"><span><strong>HDR (True-Colour)</strong><small>Opsi dukungan warna HDR</small></span><label class="switch"><input type="checkbox" /><span></span></label></div>
+                </section>
+                <section class="panel settings-panel" id="viewing"><h2>Manajemen layar</h2><p class="panel-description">Preferensi tampilan untuk rancangan sesi.</p>
+                  <div class="setting-row"><span><strong>Pocket mode</strong><small>Mode penggunaan layar ringkas</small></span><label class="switch"><input type="checkbox" /><span></span></label></div>
+                  <div class="setting-row"><span><strong>Universal screen & virtual screen</strong><small>Dukungan layar tambahan</small></span><span class="feature-state">Rancangan</span></div>
+                  <div class="setting-row"><span><strong>Adaptive anti-occlusion</strong><small>Notch dan punch-hole</small></span><label class="switch"><input type="checkbox" /><span></span></label></div>
+                  <div class="setting-row"><span><strong>Mini window mode</strong><small>Jendela mini saat sesi</small></span><label class="switch"><input type="checkbox" /><span></span></label></div>
+                  <div class="setting-row"><span><strong>Privacy mode & overlay kustom</strong><small>Pengaturan layar host memerlukan persetujuan host</small></span><span class="feature-state warning-state">Tidak aktif</span></div>
+                  <div class="setting-row"><span><strong>Mute host & auto-lock setelah sesi</strong><small>Kontrol hanya dengan persetujuan pemilik perangkat</small></span><span class="feature-state">Rancangan</span></div>
+                </section>
+                <section class="panel settings-panel" id="controls"><h2>Metode kontrol</h2><p class="panel-description">Tata letak input yang direncanakan.</p>
+                  <div class="feature-chip-list"><span>Touch</span><span>Drawing tablet</span><span>Keyboard & mouse</span><span>Virtual mouse</span><span>Smart / gaming mouse</span><span>Gamepad</span></div>
+                  <div class="setting-row"><span><strong>Preset keymap</strong><small>Pilih tata letak tombol awal</small></span><select><option>Default</option><option>Gaming</option><option>Tablet</option></select></div>
+                  <div class="setting-row"><span><strong>Keymap kustom</strong><small>Editor tata letak belum tersedia</small></span><button class="small-outline" data-demo="Editor keymap">Atur</button></div>
+                </section>
+                <section class="panel settings-panel" id="connections"><h2>Koneksi</h2><p class="panel-description">Persyaratan jaringan, bukan status layanan aktif.</p>
+                  <div class="feature-row"><span>P2P direct connection</span><b>Rancangan</b></div><div class="feature-row"><span>Relay terenkripsi (fallback P2P)</span><b>Belum aktif</b></div><div class="feature-row"><span>IPv6 support</span><b>Rancangan</b></div><div class="feature-row"><span>Wake on LAN (WOL)</span><b>Belum aktif</b></div>
+                </section>
+                <section class="panel settings-panel" id="platforms"><h2>Platform & perangkat</h2><p class="panel-description">Target dukungan produk yang direncanakan.</p>
+                  <div class="feature-chip-list"><span>Android</span><span>iOS</span><span>Windows</span><span>macOS</span><span>Linux</span></div>
+                  <div class="notice-card"><span>ⓘ</span><p>Jumlah perangkat dan sesi simultan akan ditentukan saat arsitektur layanan dirancang. Belum ada akun atau koneksi perangkat pada prototipe.</p></div>
+                </section>
+              </div>
+            </div>
+          </section>
+          <footer class="footer"><span>Nexa Remote <span class="footer-dot">·</span> Prototipe UI</span><span>Semua data perangkat di halaman ini adalah contoh.</span></footer>
+        </div>
+      </main>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <dialog id="demoDialog">
+      <div class="dialog-icon">◈</div><button class="dialog-close" id="dialogClose" aria-label="Tutup">×</button>
+      <p class="eyebrow">MODE PROTOTIPE</p><h2 id="dialogTitle">Aksi belum tersedia</h2>
+      <p id="dialogMessage">Ini hanya simulasi antarmuka. Tidak ada koneksi, kontrol perangkat, maupun transfer data yang dilakukan.</p>
+      <button class="primary-button dialog-action" id="dialogOk">Mengerti</button>
+    </dialog>
+    <script src="app.js"></script>
+  </body>
+</html>
