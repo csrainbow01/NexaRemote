@@ -267,7 +267,7 @@
                 </div>
                 <div>
                   <dt>Code signing</dt>
-                  <dd>Preparing for SignPath Foundation</dd>
+                  <dd>Unsigned</dd>
                 </div>
               </dl>
             </div>
@@ -277,30 +277,30 @@
 
       <section class="policy-section" id="code-signing" aria-labelledby="code-signing-title" style="padding-top:88px">
         <div class="policy-wrap">
-          <p class="eyebrow">Authenticode</p>
-          <h2 id="code-signing-title">Code signing policy</h2>
-          <p class="policy-intro">Release integrity is part of trust. This policy explains who builds, reviews, and approves Nexa Remote artifacts before they are signed.</p>
-          <p class="signpath-phrase">Free code signing provided by SignPath.io, certificate by SignPath Foundation.</p>
+          <p class="eyebrow">Release integrity</p>
+          <h2 id="code-signing-title">Unsigned builds, verifiable downloads</h2>
+          <p class="policy-intro">Nexa Remote does not currently have an Authenticode code-signing certificate. This section explains how releases are built and how to verify a download before running it.</p>
+          <p class="integrity-note">Build 5 is the latest public release and is not Authenticode-signed. Windows may show an unknown publisher warning.</p>
           <div class="policy-top">
             <article class="policy-card">
               <h3>Current status</h3>
-              <p>The latest public release is build 5 and is not Authenticode-signed. Nexa Remote is preparing an application to SignPath Foundation; after approval, future releases will be signed and the publisher will appear as SignPath Foundation.</p>
-              <p><a href="code-signing-policy.html">Read the full code signing policy →</a></p>
+              <p>Build 5 is the latest public release and is not Authenticode-signed. The project does not currently have a code-signing certificate, so Windows may show an unknown publisher warning. The installer SHA-256 is published in the official manifest.</p>
+              <p><a href="code-signing-policy.html">Read the full release integrity policy →</a></p>
             </article>
             <article class="policy-card">
-              <h3>Roles and members</h3>
+              <h3>Build and release</h3>
               <ul class="roles">
                 <li>
-                  <strong>Authors / Committers</strong>
-                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — repository owner</span>
+                  <strong>Source</strong>
+                  <span>Public GitHub repository under Apache License 2.0.</span>
                 </li>
                 <li>
-                  <strong>Reviewers</strong>
-                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — reviews changes before release</span>
+                  <strong>Build</strong>
+                  <span>Installer built from a recorded commit with build-installer.ps1.</span>
                 </li>
                 <li>
-                  <strong>Approvers</strong>
-                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — approves every signing request</span>
+                  <strong>Verification</strong>
+                  <span>SHA-256 published in latest.json and checked by the app updater.</span>
                 </li>
               </ul>
             </article>
@@ -309,8 +309,8 @@
             <h3>How to verify a download</h3>
             <ol>
               <li>Download the installer from this page or the official <code>latest.json</code> manifest.</li>
-              <li>Match the installer SHA-256 against the value in the manifest.</li>
-              <li>Once signing is available, check the Authenticode signature and confirm the publisher is SignPath Foundation.</li>
+              <li>Compare the installer SHA-256 with the value in the manifest.</li>
+              <li>Because the build is unsigned, Windows may show an unknown publisher warning. Confirm the hash matches before running the installer.</li>
             </ol>
           </div>
         </div>
@@ -377,7 +377,7 @@
             </details>
             <details>
               <summary>Why does Windows show an unknown publisher warning?</summary>
-              <p>This build is not Authenticode-signed yet. We are preparing a code signing application through SignPath Foundation. Always verify the installer SHA-256 against the official manifest.</p>
+              <p>This build is not Authenticode-signed yet and the project does not currently have a code-signing certificate. Windows may therefore show an unknown publisher warning. Always verify the installer SHA-256 against the official manifest.</p>
             </details>
             <details>
               <summary>Where is the source code and where do I report issues?</summary>

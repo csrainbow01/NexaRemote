@@ -267,7 +267,7 @@
                 </div>
                 <div>
                   <dt>Code signing</dt>
-                  <dd>Dalam persiapan untuk SignPath Foundation</dd>
+                  <dd>Belum ditandatangani (unsigned)</dd>
                 </div>
               </dl>
             </div>
@@ -277,30 +277,30 @@
 
       <section class="policy-section" id="code-signing" aria-labelledby="code-signing-title" style="padding-top:88px">
         <div class="policy-wrap">
-          <p class="eyebrow">Authenticode</p>
-          <h2 id="code-signing-title">Code signing policy</h2>
-          <p class="policy-intro">Integritas rilis adalah bagian dari kepercayaan. Kebijakan ini menjelaskan siapa yang membangun, meninjau, dan menyetujui artefak Nexa Remote sebelum ditandatangani.</p>
-          <p class="signpath-phrase">Free code signing provided by SignPath.io, certificate by SignPath Foundation.</p>
+          <p class="eyebrow">Release integrity</p>
+          <h2 id="code-signing-title">Build unsigned, unduhan tetap bisa diverifikasi</h2>
+          <p class="policy-intro">Nexa Remote belum memiliki sertifikat code signing Authenticode. Bagian ini menjelaskan bagaimana rilis dibangun dan bagaimana memverifikasi unduhan sebelum menjalankannya.</p>
+          <p class="integrity-note">Build 5 adalah rilis publik terbaru dan belum ditandatangani. Windows dapat menampilkan peringatan publisher tidak dikenal.</p>
           <div class="policy-top">
             <article class="policy-card">
               <h3>Status saat ini</h3>
-              <p>Build publik terbaru adalah build 5 dan belum ditandatangani Authenticode. Nexa Remote menyiapkan pengajuan ke SignPath Foundation; setelah disetujui, rilis berikutnya akan ditandatangani dan publisher akan tampil sebagai SignPath Foundation.</p>
-              <p><a href="code-signing-policy.html">Baca code signing policy lengkap →</a></p>
+              <p>Build publik terbaru adalah build 5 dan belum ditandatangani Authenticode. Proyek belum memiliki sertifikat code signing, sehingga Windows dapat menampilkan peringatan publisher tidak dikenal. Hash SHA-256 installer diterbitkan di manifest resmi.</p>
+              <p><a href="code-signing-policy.html">Baca release integrity policy lengkap →</a></p>
             </article>
             <article class="policy-card">
-              <h3>Peran dan anggota</h3>
+              <h3>Build dan rilis</h3>
               <ul class="roles">
                 <li>
-                  <strong>Authors / Committers</strong>
-                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — pemilik repositori</span>
+                  <strong>Source</strong>
+                  <span>Repositori GitHub publik di bawah Apache License 2.0.</span>
                 </li>
                 <li>
-                  <strong>Reviewers</strong>
-                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — meninjau perubahan sebelum rilis</span>
+                  <strong>Build</strong>
+                  <span>Installer dibangun dari commit yang tercatat dengan build-installer.ps1.</span>
                 </li>
                 <li>
-                  <strong>Approvers</strong>
-                  <span><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a> — menyetujui setiap permintaan signing</span>
+                  <strong>Verifikasi</strong>
+                  <span>SHA-256 diterbitkan di latest.json dan diperiksa oleh updater aplikasi.</span>
                 </li>
               </ul>
             </article>
@@ -310,7 +310,7 @@
             <ol>
               <li>Unduh installer dari halaman ini atau manifest resmi <code>latest.json</code>.</li>
               <li>Cocokkan SHA-256 installer dengan nilai di manifest.</li>
-              <li>Setelah signing tersedia, periksa tanda tangan Authenticode dan pastikan publisher adalah SignPath Foundation.</li>
+              <li>Karena build belum ditandatangani, Windows dapat menampilkan peringatan publisher tidak dikenal. Pastikan hash cocok sebelum menjalankan installer.</li>
             </ol>
           </div>
         </div>
@@ -377,7 +377,7 @@
             </details>
             <details>
               <summary>Mengapa Windows menampilkan peringatan publisher tidak dikenal?</summary>
-              <p>Build saat ini belum ditandatangani Authenticode. Kami sedang menyiapkan pengajuan code signing melalui SignPath Foundation. Selalu verifikasi SHA-256 installer terhadap manifest resmi.</p>
+              <p>Build saat ini belum ditandatangani Authenticode dan proyek belum memiliki sertifikat code signing. Windows karena itu dapat menampilkan peringatan publisher tidak dikenal. Selalu verifikasi SHA-256 installer terhadap manifest resmi.</p>
             </details>
             <details>
               <summary>Di mana kode sumber dan tempat melaporkan masalah?</summary>

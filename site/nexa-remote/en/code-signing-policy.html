@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#0a1324">
-    <meta name="description" content="Nexa Remote code signing policy: team roles, build process, release approval, and Authenticode verification through SignPath Foundation.">
-    <title>Code signing policy — Nexa Remote</title>
+    <meta name="description" content="Nexa Remote release integrity policy: unsigned builds, build process, SHA-256 verification, and code signing status.">
+    <title>Release integrity and code signing — Nexa Remote</title>
     <link rel="canonical" href="https://nexa-remote.cslink.web.id/en/code-signing-policy.html">
     <link rel="alternate" hreflang="id" href="https://nexa-remote.cslink.web.id/code-signing-policy.html">
     <link rel="alternate" hreflang="en" href="https://nexa-remote.cslink.web.id/en/code-signing-policy.html">
@@ -38,30 +38,30 @@
     <main id="main">
       <section class="page-hero" aria-labelledby="policy-title">
         <div class="page-hero-inner">
-          <p class="eyebrow">Authenticode · release integrity</p>
-          <h1 id="policy-title">Code signing policy</h1>
-          <p>This policy explains how Nexa Remote release artifacts are built, reviewed, approved, and signed. The goal is simple: the installer you run must be traceable back to public source code and an approved build.</p>
+          <p class="eyebrow">Release integrity · code signing</p>
+          <h1 id="policy-title">Release integrity and code signing</h1>
+          <p>This page explains how Nexa Remote release artifacts are built, reviewed, approved, and verified. Official installers must be traceable back to public source code and a recorded build.</p>
           <p class="meta-line">Effective 7 December 2026 · Nexa Remote 1.0.0</p>
         </div>
       </section>
 
       <div class="policy-page">
         <article>
-          <div class="callout">
-            <strong>Free code signing provided by SignPath.io, certificate by SignPath Foundation.</strong>
-            <span>Nexa Remote is an open-source project under the Apache License 2.0.</span>
+          <div class="callout warning">
+            <strong>Current official builds are unsigned.</strong>
+            <span>Nexa Remote does not have an Authenticode code-signing certificate. Windows may show an unknown publisher warning. Verify the installer SHA-256 against the official manifest before running it.</span>
           </div>
 
-          <h2>Application status</h2>
-          <p>The latest public release is <strong>build 5</strong>. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project is preparing an application to SignPath Foundation. After approval and signing integration, future releases will be signed and the publisher in the signature will be <strong>SignPath Foundation</strong>.</p>
+          <h2>Current status</h2>
+          <p>The latest public release is <strong>build 5</strong>. It is not Authenticode-signed. The project does not currently have a code-signing certificate, so Windows may show an unknown publisher warning. Future releases may be signed if the project adopts a suitable code-signing provider; this policy will be updated before any signed build is published.</p>
 
-          <h2>Signing scope</h2>
-          <p>Only the following artifacts may be submitted for signing:</p>
+          <h2>Release scope</h2>
+          <p>Only the following artifacts are published as official releases:</p>
           <ul>
             <li>The official Windows installer <code>NexaRemoteSetup-build-N.exe</code> built from this repository.</li>
             <li>The application executable and libraries, <code>NexaRemote.exe</code> and its .NET components, built from the same source revision.</li>
           </ul>
-          <p>We do not sign third-party binaries, builds modified by other parties, or artifacts not built from a recorded commit. Upstream libraries included in the installer may remain unsigned and will be identified as third-party components.</p>
+          <p>Third-party binaries, builds modified by other parties, and artifacts not built from a recorded commit are not published as official releases. Upstream open-source libraries included in the installer may remain unsigned.</p>
 
           <h2>Roles and members</h2>
           <table>
@@ -84,46 +84,46 @@
                 <td><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a></td>
               </tr>
               <tr>
-                <td><strong>Approvers</strong></td>
-                <td>Decide whether a release may be signed and approve each signing request manually.</td>
+                <td><strong>Release approvers</strong></td>
+                <td>Check the source revision, build output, release notes, hashes, and manifest before publishing.</td>
                 <td><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a></td>
               </tr>
             </tbody>
           </table>
-          <p>The project currently has one maintainer, who also owns the repository. Separation of duties is enforced through change review, build verification, and manual approval for every release. No signing request is approved automatically. If additional maintainers join, the roles and membership links will be updated on this page and in the repository.</p>
-          <p>Public contributor information is available at <a href="https://github.com/csrainbow01/NexaRemote/graphs/contributors" target="_blank" rel="noopener noreferrer">GitHub Contributors</a>.</p>
+          <p>The project currently has one maintainer, who also owns the repository. Separation of duties is enforced through change review, build verification, and manual approval for every release. There is no automatic publishing without release approver approval. If additional maintainers join, this table and the live policy page will be updated.</p>
+          <p>Public contributor information: <a href="https://github.com/csrainbow01/NexaRemote/graphs/contributors" target="_blank" rel="noopener noreferrer">GitHub Contributors</a>.</p>
 
-          <h2>Build and signing process</h2>
+          <h2>Build and release process</h2>
           <ol>
-            <li>Changes are merged to the <code>main</code> branch after review. Changes to build scripts, the installer, and release configuration receive separate scrutiny.</li>
-            <li>The build number is incremented through <code>windows-app/build-number.txt</code>. It must increase monotonically for every release.</li>
-            <li>The installer is built from the recorded commit with <code>build-installer.ps1</code> and the .NET 10 SDK. Build artifacts are never taken from untracked machines or sources.</li>
-            <li>The Approver checks the source changes, build output, release notes, and the <code>latest.json</code> manifest.</li>
-            <li>The final artifact is submitted to SignPath. Only approved artifacts that are successfully signed are published.</li>
-            <li>The SHA-256 is computed from the final signed installer and published in <code>latest.json</code>. The in-app updater rejects an installer whose hash does not match.</li>
+            <li>Changes are merged to <code>main</code> after review. Build scripts, installer configuration, and release configuration receive separate scrutiny.</li>
+            <li>The build number in <code>windows-app/build-number.txt</code> is incremented monotonically for every release.</li>
+            <li>The installer is built from the recorded commit with <code>build-installer.ps1</code> and the .NET 10 SDK. Build artifacts are not taken from unrecorded machines or sources.</li>
+            <li>The release approver checks the source changes, build output, release notes, and <code>latest.json</code> manifest.</li>
+            <li>The installer SHA-256 is computed and published in <code>latest.json</code>. The in-app updater rejects an installer whose hash does not match.</li>
+            <li>Because current builds are unsigned, every release note must disclose that Windows may show an unknown publisher warning.</li>
           </ol>
 
           <h2>Release verification</h2>
-          <p>After a signed release is available, users can check two things:</p>
+          <p>For every release:</p>
           <pre><code>Get-AuthenticodeSignature .\NexaRemoteSetup-build-N.exe
 Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
-          <p>The signature must be <code>Valid</code> and identify <strong>SignPath Foundation</strong> as the signer. The SHA-256 hash must match the value in <code>https://cslink.web.id/nexa-remote/latest.json</code> and on this download page. Do not run an installer whose hash differs.</p>
+          <p>The SHA-256 hash must match the value in the official manifest at <code>https://cslink.web.id/nexa-remote/latest.json</code>. Do not run an installer whose hash differs.</p>
           <div class="callout warning">
-            <strong>Build 5 is still unsigned.</strong>
-            <span>For build 5, SHA-256 verification still detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee. Only builds signed after SignPath integration will carry the Authenticode guarantee.</span>
+            <strong>Build 5 is unsigned.</strong>
+            <span><code>Get-AuthenticodeSignature</code> reports <code>NotSigned</code>. A matching SHA-256 hash detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee.</span>
           </div>
 
-          <h2>Access security and MFA</h2>
+          <h2>Access and MFA</h2>
           <ul>
-            <li>Access to the GitHub repository and SignPath requires multi-factor authentication (MFA).</li>
-            <li>Access is granted on the principle of least privilege; only Approvers may approve signing requests.</li>
-            <li>Signing credentials are never stored in the repository, on developer machines, or in build artifacts.</li>
-            <li>Every release requires manual approval. There is no automatic signing on every commit.</li>
+            <li>Access to the GitHub repository requires multi-factor authentication (MFA).</li>
+            <li>Access is granted on the principle of least privilege. Only release approvers may publish official artifacts.</li>
+            <li>No code-signing credentials are stored in the repository, on developer machines, or in build artifacts.</li>
+            <li>Every release requires manual approval. There is no automatic publishing on every commit.</li>
             <li>Vulnerability reports or suspected abuse can be sent through GitHub Issues; do not include sensitive data in public reports.</li>
           </ul>
 
           <h2>Contact</h2>
-          <p>Questions about this policy, the release process, or signature verification can be sent by email to <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> or through <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. For sensitive security reports, use email and do not open a public issue with vulnerability details.</p>
+          <p>Questions about this policy, the release process, or download verification can be sent by email to <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> or through <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. For sensitive security reports, use email and do not open a public issue with vulnerability details.</p>
           <p><a class="back-link" href="index.html">← Back to home</a></p>
         </article>
       </div>
@@ -148,7 +148,7 @@ Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
       </div>
       <p class="footer-note">
         <span>© 2026 Nexa Remote · Apache-2.0</span>
-        <span>Free code signing provided by SignPath.io, certificate by SignPath Foundation.</span>
+        <span>Current official builds are unsigned. Verify the SHA-256 before running the installer.</span>
       </p>
     </footer>
   </body>

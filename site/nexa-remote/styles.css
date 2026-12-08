@@ -768,13 +768,13 @@ h1 {
   font-size: 15px;
 }
 
-.signpath-phrase {
+.integrity-note {
   margin: 20px 0 0;
   padding: 14px 16px;
-  border: 1px solid #bde7d8;
+  border: 1px solid #f1d18a;
   border-radius: 10px;
-  background: var(--green-soft);
-  color: #075e46;
+  background: #fffbeb;
+  color: #7a4b00;
   font-weight: 650;
 }
 

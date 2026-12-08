@@ -12,9 +12,9 @@ Nexa Remote is a Windows-to-Windows prototype. One Windows app acts as both Host
 - License: [Apache License 2.0](./LICENSE)
 - Homepage: [nexa-remote.cslink.web.id](https://nexa-remote.cslink.web.id/) (Indonesian) · [English](https://nexa-remote.cslink.web.id/en/)
 - Privacy policy: [PRIVACY.md](./PRIVACY.md) · [live policy, ID](https://nexa-remote.cslink.web.id/privacy.html) · [live policy, EN](https://nexa-remote.cslink.web.id/en/privacy.html)
-- Code signing policy: [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md) · [live policy, ID](https://nexa-remote.cslink.web.id/code-signing-policy.html) · [live policy, EN](https://nexa-remote.cslink.web.id/en/code-signing-policy.html)
+- Release integrity and code signing policy: [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md) · [live policy, ID](https://nexa-remote.cslink.web.id/code-signing-policy.html) · [live policy, EN](https://nexa-remote.cslink.web.id/en/code-signing-policy.html)
 
-The project is preparing a free code signing application to [SignPath Foundation](https://signpath.org/). Build 5 is still unsigned; after approval, future release installers will be signed with a certificate issued to SignPath Foundation and the published SHA-256 will be calculated from the final signed artifact.
+The project does not currently have an Authenticode code-signing certificate. Build 5 and all current release installers are unsigned, so Windows may show an unknown publisher warning. Verify the installer SHA-256 against the official manifest before running it.
 
 ## Brand assets
 
@@ -67,7 +67,7 @@ winget install --id JRSoftware.InnoSetup --exact
 
 The script increments the build number after a successful package and writes the installer plus a `webroot` upload directory under `windows-app\artifacts\release`. The homepage is served from the existing CSLink Node service at `public\nexa-remote`. To publish a release, upload the contents of `webroot` there; this also keeps the legacy update URLs under `https://cslink.web.id/nexa-remote/` working for already-installed builds. The `latest.json` manifest and versioned installer must be publicly readable at the URLs in the manifest.
 
-The update client continues to check `https://cslink.web.id/nexa-remote/latest.json` and only accepts HTTPS installers from that host and release path, preserving compatibility with earlier builds. It compares numeric build numbers and verifies the downloaded installer SHA-256 against the manifest before opening it. Build 5 is not Authenticode-signed yet, so Windows may warn that the publisher is unknown. The project is preparing SignPath Foundation code signing; see the [code signing policy](./CODE_SIGNING_POLICY.md). Until a signed release is available, a matching hash protects against download corruption, but does not protect against a compromised website serving both a replaced manifest and installer. Keep publishing access to the CSLink update directory restricted.
+The update client continues to check `https://cslink.web.id/nexa-remote/latest.json` and only accepts HTTPS installers from that host and release path, preserving compatibility with earlier builds. It compares numeric build numbers and verifies the downloaded installer SHA-256 against the manifest before opening it. Build 5 is not Authenticode-signed yet, so Windows may warn that the publisher is unknown. The project does not currently have a code-signing certificate; see the [release integrity policy](./CODE_SIGNING_POLICY.md). Until a signed release is available, a matching hash protects against download corruption, but does not protect against a compromised website serving both a replaced manifest and installer. Keep publishing access to the CSLink update directory restricted.
 
 ### Production deployment recap and continuation (2026-12-07, updated 2026-12-08)
 
@@ -81,7 +81,7 @@ The update client continues to check `https://cslink.web.id/nexa-remote/latest.j
 - DNS was corrected so the subdomain record is in the `cslink.web.id` zone; an incorrectly named record in the `rainbowprinting.web.id` zone was removed.
 - The CSLink host-routing change was deployed directly to the server; keep the server-side CSLink source synchronized separately.
 - Build 5 was packaged with Inno Setup 7.1.1 and published to CSLink on 2026-12-08. The server upgrade path uses the existing installer AppId and the updater accepts the build because its numeric build number is newer than build 4.
-- The download homepage was redesigned as an open-source project page with feature documentation, the SignPath code signing policy, and a privacy policy. The site is bilingual: Indonesian is the default, and English pages live under `en/` with hreflang links and a language switch. The site source lives in `site\nexa-remote`; `build-installer.ps1` copies all site files and subdirectories into the generated webroot.
+- The download homepage was redesigned as an open-source project page with feature documentation, the release integrity policy, and a privacy policy. The site is bilingual: Indonesian is the default, and English pages live under `en/` with hreflang links and a language switch. The site source lives in `site\nexa-remote`; `build-installer.ps1` copies all site files and subdirectories into the generated webroot.
 - A new logo and brand system were added for the website and installer: an SVG mark and lockup, favicon and Apple touch icon, Open Graph images, a multi-size Windows `.ico`, and Inno Setup wizard artwork. The app embeds the icon and the tray icon now uses the same mark. The build 5 installer offers English and Indonesian setup languages.
 
 ### Suggested next steps

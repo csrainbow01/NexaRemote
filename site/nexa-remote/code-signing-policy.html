@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#0a1324">
-    <meta name="description" content="Code signing policy Nexa Remote: peran tim, proses build, persetujuan rilis, dan verifikasi Authenticode melalui SignPath Foundation.">
-    <title>Code signing policy — Nexa Remote</title>
+    <meta name="description" content="Kebijakan integritas rilis Nexa Remote: build unsigned, proses build, verifikasi SHA-256, dan status code signing.">
+    <title>Integritas rilis dan code signing — Nexa Remote</title>
     <link rel="canonical" href="https://nexa-remote.cslink.web.id/code-signing-policy.html">
     <link rel="alternate" hreflang="id" href="https://nexa-remote.cslink.web.id/code-signing-policy.html">
     <link rel="alternate" hreflang="en" href="https://nexa-remote.cslink.web.id/en/code-signing-policy.html">
@@ -38,30 +38,30 @@
     <main id="main">
       <section class="page-hero" aria-labelledby="policy-title">
         <div class="page-hero-inner">
-          <p class="eyebrow">Authenticode · release integrity</p>
-          <h1 id="policy-title">Code signing policy</h1>
-          <p>Kebijakan ini menjelaskan bagaimana artefak rilis Nexa Remote dibangun, ditinjau, disetujui, dan ditandatangani. Tujuannya sederhana: installer yang Anda jalankan harus dapat dilacak kembali ke kode sumber publik dan build yang disetujui.</p>
+          <p class="eyebrow">Release integrity · code signing</p>
+          <h1 id="policy-title">Integritas rilis dan code signing</h1>
+          <p>Halaman ini menjelaskan bagaimana artefak rilis Nexa Remote dibangun, ditinjau, disetujui, dan diverifikasi. Installer resmi harus dapat dilacak kembali ke kode sumber publik dan build yang tercatat.</p>
           <p class="meta-line">Berlaku sejak 7 Desember 2026 · Nexa Remote 1.0.0</p>
         </div>
       </section>
 
       <div class="policy-page">
         <article>
-          <div class="callout">
-            <strong>Free code signing provided by SignPath.io, certificate by SignPath Foundation.</strong>
-            <span>Nexa Remote adalah proyek open source di bawah Apache License 2.0.</span>
+          <div class="callout warning">
+            <strong>Build resmi saat ini unsigned.</strong>
+            <span>Nexa Remote belum memiliki sertifikat Authenticode. Windows dapat menampilkan peringatan publisher tidak dikenal. Verifikasi SHA-256 installer terhadap manifest resmi sebelum menjalankannya.</span>
           </div>
 
-          <h2>Status pengajuan</h2>
-          <p>Build publik terbaru adalah <strong>build 5</strong>. Build tersebut belum ditandatangani Authenticode, sehingga Windows dapat menampilkan peringatan publisher tidak dikenal. Proyek ini menyiapkan pengajuan ke SignPath Foundation. Setelah disetujui dan pipeline signing tersedia, rilis berikutnya akan ditandatangani dan publisher pada signature akan tertulis <strong>SignPath Foundation</strong>.</p>
+          <h2>Status saat ini</h2>
+          <p>Build publik terbaru adalah <strong>build 5</strong>. Build tersebut belum ditandatangani Authenticode. Proyek belum memiliki sertifikat code signing, sehingga Windows dapat menampilkan peringatan publisher tidak dikenal. Rilis berikutnya dapat ditandatangani jika proyek memakai penyedia code signing yang sesuai; kebijakan ini akan diperbarui sebelum build bertanda tangan diterbitkan.</p>
 
-          <h2>Ruang lingkup signing</h2>
-          <p>Hanya artefak berikut yang boleh diajukan untuk ditandatangani:</p>
+          <h2>Ruang lingkup rilis</h2>
+          <p>Hanya artefak berikut yang diterbitkan sebagai rilis resmi:</p>
           <ul>
             <li>Installer Windows resmi <code>NexaRemoteSetup-build-N.exe</code> yang dibangun dari repositori ini.</li>
             <li>Executable dan library aplikasi <code>NexaRemote.exe</code> beserta komponen .NET yang dibangun dari source yang sama.</li>
           </ul>
-          <p>Kami tidak menandatangani binari pihak ketiga, build yang dimodifikasi oleh pihak lain, atau artefak yang tidak dibangun dari commit yang tercatat. Library upstream yang disertakan dalam installer dapat tetap unsigned dan akan diidentifikasi sebagai komponen pihak ketiga.</p>
+          <p>Binari pihak ketiga, build yang dimodifikasi oleh pihak lain, atau artefak yang tidak dibangun dari commit yang tercatat tidak diterbitkan sebagai rilis resmi. Library upstream yang disertakan dalam installer dapat tetap unsigned.</p>
 
           <h2>Peran dan anggota</h2>
           <table>
@@ -84,46 +84,46 @@
                 <td><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a></td>
               </tr>
               <tr>
-                <td><strong>Approvers</strong></td>
-                <td>Memutuskan apakah suatu rilis boleh ditandatangani dan menyetujui permintaan signing secara manual.</td>
+                <td><strong>Release approvers</strong></td>
+                <td>Memeriksa revisi source, hasil build, catatan rilis, hash, dan manifest sebelum publikasi.</td>
                 <td><a href="https://github.com/csrainbow01" target="_blank" rel="noopener noreferrer">csrainbow01</a></td>
               </tr>
             </tbody>
           </table>
-          <p>Saat ini proyek dikelola oleh satu maintainer yang juga pemilik repositori. Pemisahan tugas diterapkan melalui review perubahan, pemeriksaan hasil build, dan persetujuan manual untuk setiap rilis. Tidak ada signing otomatis tanpa persetujuan Approver. Jika proyek menambah maintainer, peran dan tautan keanggotaan akan diperbarui di halaman ini dan di repositori.</p>
+          <p>Saat ini proyek dikelola oleh satu maintainer yang juga pemilik repositori. Pemisahan tugas diterapkan melalui review perubahan, pemeriksaan hasil build, dan persetujuan manual untuk setiap rilis. Tidak ada publikasi otomatis tanpa persetujuan release approver. Jika proyek menambah maintainer, peran dan tautan keanggotaan akan diperbarui di halaman ini dan di repositori.</p>
           <p>Daftar kontributor publik tersedia di <a href="https://github.com/csrainbow01/NexaRemote/graphs/contributors" target="_blank" rel="noopener noreferrer">GitHub Contributors</a>.</p>
 
-          <h2>Proses build dan signing</h2>
+          <h2>Proses build dan rilis</h2>
           <ol>
             <li>Perubahan digabungkan ke branch <code>main</code> setelah ditinjau. Perubahan pada build script, installer, dan konfigurasi rilis diperiksa secara terpisah.</li>
             <li>Build number dinaikkan melalui <code>windows-app/build-number.txt</code>. Nomor build harus naik secara monoton untuk setiap rilis.</li>
             <li>Installer dibangun dari commit yang tercatat dengan <code>build-installer.ps1</code> dan .NET 10 SDK. Artefak build tidak diambil dari mesin atau sumber yang tidak terlacak.</li>
-            <li>Approver memeriksa perubahan source, hasil build, catatan rilis, dan manifes <code>latest.json</code>.</li>
-            <li>Artefak final diajukan ke SignPath. Hanya artefak yang disetujui dan berhasil ditandatangani yang dipublikasikan.</li>
-            <li>SHA-256 dihitung dari installer final setelah signing, lalu dimasukkan ke <code>latest.json</code>. Updater aplikasi menolak installer yang hash-nya tidak cocok.</li>
+            <li>Release approver memeriksa perubahan source, hasil build, catatan rilis, dan manifes <code>latest.json</code>.</li>
+            <li>SHA-256 installer dihitung dan dimasukkan ke <code>latest.json</code>. Updater aplikasi menolak installer yang hash-nya tidak cocok.</li>
+            <li>Karena build saat ini unsigned, setiap catatan rilis wajib menyebutkan bahwa Windows dapat menampilkan peringatan publisher tidak dikenal.</li>
           </ol>
 
           <h2>Verifikasi rilis</h2>
-          <p>Setelah rilis ditandatangani, pengguna dapat memeriksa dua hal:</p>
+          <p>Untuk setiap rilis:</p>
           <pre><code>Get-AuthenticodeSignature .\NexaRemoteSetup-build-N.exe
 Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
-          <p>Signature harus berstatus <code>Valid</code> dan menampilkan <strong>SignPath Foundation</strong> sebagai signer. Hash SHA-256 harus sama dengan nilai di <code>https://cslink.web.id/nexa-remote/latest.json</code> dan di halaman unduh ini. Jangan menjalankan installer yang hash-nya berbeda.</p>
+          <p>Hash SHA-256 harus sama dengan nilai di <code>https://cslink.web.id/nexa-remote/latest.json</code>. Jangan menjalankan installer yang hash-nya berbeda.</p>
           <div class="callout warning">
-            <strong>Build 5 masih unsigned.</strong>
-            <span>Untuk build 5, verifikasi SHA-256 tetap berguna untuk mendeteksi unduhan yang rusak atau diubah, tetapi belum membuktikan publisher secara kriptografis. Hanya build yang ditandatangani setelah integrasi SignPath yang memiliki jaminan Authenticode.</span>
+            <strong>Build 5 belum ditandatangani.</strong>
+            <span><code>Get-AuthenticodeSignature</code> akan menampilkan <code>NotSigned</code>. Verifikasi SHA-256 tetap berguna untuk mendeteksi unduhan yang rusak atau diubah, tetapi belum membuktikan publisher secara kriptografis.</span>
           </div>
 
           <h2>Keamanan akses dan MFA</h2>
           <ul>
-            <li>Akses ke repositori GitHub dan SignPath diwajibkan menggunakan multi-factor authentication (MFA).</li>
-            <li>Hak akses diberikan berdasarkan prinsip least privilege; hanya Approver yang dapat menyetujui signing request.</li>
-            <li>Kredensial signing tidak disimpan di repositori, mesin pengembang, atau artefak build.</li>
-            <li>Setiap release memerlukan persetujuan manual. Tidak ada penandatanganan otomatis untuk setiap commit.</li>
+            <li>Akses ke repositori GitHub diwajibkan menggunakan multi-factor authentication (MFA).</li>
+            <li>Hak akses diberikan berdasarkan prinsip least privilege; hanya release approver yang dapat menerbitkan artefak resmi.</li>
+            <li>Tidak ada kredensial code signing yang disimpan di repositori, mesin pengembang, atau artefak build.</li>
+            <li>Setiap release memerlukan persetujuan manual. Tidak ada publikasi otomatis untuk setiap commit.</li>
             <li>Laporan kerentanan atau dugaan penyalahgunaan dapat dikirim melalui GitHub Issues; jangan menyertakan data sensitif di laporan publik.</li>
           </ul>
 
           <h2>Kontak</h2>
-          <p>Pertanyaan tentang kebijakan ini, proses rilis, atau verifikasi tanda tangan dapat dikirim melalui email <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> atau <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. Untuk laporan keamanan yang sensitif, gunakan email tersebut dan jangan membuka issue publik yang memuat detail kerentanan.</p>
+          <p>Pertanyaan tentang kebijakan ini, proses rilis, atau verifikasi unduhan dapat dikirim melalui email <a href="mailto:ratu@cslink.web.id">ratu@cslink.web.id</a> atau <a href="https://github.com/csrainbow01/NexaRemote/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>. Untuk laporan keamanan yang sensitif, gunakan email tersebut dan jangan membuka issue publik yang memuat detail kerentanan.</p>
           <p><a class="back-link" href="index.html">← Kembali ke beranda</a></p>
         </article>
       </div>
@@ -148,7 +148,7 @@ Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
       </div>
       <p class="footer-note">
         <span>© 2026 Nexa Remote · Apache-2.0</span>
-        <span>Free code signing provided by SignPath.io, certificate by SignPath Foundation.</span>
+        <span>Build resmi saat ini unsigned. Verifikasi SHA-256 sebelum menjalankan installer.</span>
       </p>
     </footer>
   </body>
