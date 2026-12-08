@@ -97,12 +97,8 @@ $manifestJson = $manifest | ConvertTo-Json -Depth 4
     (Join-Path $webRootDirectory "latest.json"),
     $manifestJson,
     [System.Text.UTF8Encoding]::new($false))
-Get-ChildItem -LiteralPath $siteDirectory -Force |
-    Where-Object { $_.Name -ne "latest.json" } |
-    ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName `
-            -Destination (Join-Path $webRootDirectory $_.Name) -Recurse -Force
-    }
+Copy-Item -Path (Join-Path $siteDirectory "*") `
+    -Destination $webRootDirectory -Recurse -Force
 [System.IO.File]::WriteAllText(
     $buildNumberPath,
     "$nextBuildNumber$([Environment]::NewLine)",
