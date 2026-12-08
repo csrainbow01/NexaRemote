@@ -1,3 +1,5 @@
+using NexaRemote.Windows.Shared;
+
 namespace NexaRemote.App;
 
 internal static class Program
@@ -5,7 +7,13 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
+        // Let menus reuse Control.DefaultFont. Resolving SystemFonts.MenuFont
+        // through GDI+ can block for many seconds on a cold font cache.
+        AppContext.SetSwitch("System.Windows.Forms.ApplyParentFontToMenus", true);
+
         ApplicationConfiguration.Initialize();
+        AppFonts.Initialize();
+        Application.SetDefaultFont(AppFonts.Create(9f));
 
         AppPreferences preferences;
         try
@@ -35,6 +43,12 @@ internal static class Program
                 MessageBoxIcon.Warning);
         }
 
-        Application.Run(new HomeForm(preferences));
+        using var splash = new SplashForm();
+        splash.Show();
+        splash.Refresh();
+        splash.PumpUntil();
+        var form = new HomeForm(preferences);
+        splash.Close();
+        Application.Run(form);
     }
 }

@@ -19,7 +19,7 @@ public sealed class AccountLoginDialog : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         ClientSize = new Size(430, 370);
-        Font = new Font("Segoe UI", 9);
+        Font = AppFonts.Create(9f);
 
         var root = new TableLayoutPanel
         {

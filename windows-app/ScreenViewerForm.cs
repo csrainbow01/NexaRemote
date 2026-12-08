@@ -9,6 +9,7 @@ internal sealed class ScreenViewerForm : Form
     private const int MaximumFrameBytes = 2 * 1024 * 1024;
     private const int MaximumTextBytes = 4 * 1024;
     private const int MouseMoveIntervalMs = 10;
+    private const int SettingsPanelWidth = 310;
     private readonly RemoteApiClient api;
     private readonly DeviceIdentity identity;
     private readonly Guid sessionId;
@@ -16,11 +17,33 @@ internal sealed class ScreenViewerForm : Form
     private readonly SemaphoreSlim sendGate = new(1, 1);
     private readonly Label status;
     private readonly Label controlStatus;
+    private readonly Label resolutionStatus;
+    private readonly Panel header;
+    private readonly TableLayoutPanel root;
     private readonly Panel viewport;
     private readonly PictureBox screen;
+    private readonly Panel settingsPanel;
+    private readonly ComboBox viewModeCombo;
+    private readonly ComboBox mouseModeCombo;
+    private readonly TrackBar sensitivityTrack;
+    private readonly Label sensitivityValue;
+    private readonly CheckBox invertScroll;
     private readonly HashSet<int> pressedKeys = [];
     private readonly HashSet<string> pressedButtons = [];
-    private bool fitToWindow = true;
+    private Size hostResolution = Size.Empty;
+    private ViewMode viewMode = ViewMode.Host;
+    private MouseMode mouseMode = MouseMode.Direct;
+    private double pointerX = 0.5;
+    private double pointerY = 0.5;
+    private double sensitivity = 1.0;
+    private bool suppressViewModeChange;
+    private bool suppressMouseModeChange;
+    private bool userSizedWindow;
+    private bool fullScreen;
+    private bool suppressNextTouchpadMove;
+    private FormBorderStyle previousBorderStyle;
+    private FormWindowState previousWindowState;
+    private Point lastTouchpadPoint;
     private volatile bool controlEnabled;
     private long lastMouseMoveSent;
     private ClientWebSocket? socket;
@@ -31,79 +54,139 @@ internal sealed class ScreenViewerForm : Form
         this.identity = identity;
         this.sessionId = sessionId;
         Text = "Nexa Remote - Tampilan Layar";
-        StartPosition = FormStartPosition.CenterParent;
-        MinimumSize = new Size(640, 480);
-        ClientSize = new Size(1024, 700);
-        BackColor = Color.FromArgb(245, 247, 251);
-        Font = new Font("Segoe UI", 10);
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size(760, 520);
+        ClientSize = new Size(1180, 760);
+        BackColor = AppTheme.Canvas;
+        Font = AppTheme.Font(9.5f);
         KeyPreview = true;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
-        var header = new Panel
+        root = new TableLayoutPanel
         {
-            BackColor = Color.White,
-            Dock = DockStyle.Top,
-            Height = 82,
+            BackColor = AppTheme.Canvas,
+            ColumnCount = 2,
+            Dock = DockStyle.Fill,
+            RowCount = 2,
         };
-        var headerActions = new FlowLayoutPanel
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Controls.Add(root);
+
+        header = new Panel
         {
-            Dock = DockStyle.Right,
-            FlowDirection = FlowDirection.LeftToRight,
-            Padding = new Padding(0, 10, 8, 0),
-            Size = new Size(320, 44),
-            WrapContents = false,
+            BackColor = AppTheme.Surface,
+            Dock = DockStyle.Fill,
+            Padding = new Padding(18, 10, 12, 8),
         };
+        root.Controls.Add(header, 0, 0);
+        root.SetColumnSpan(header, 2);
+
         status = new Label
         {
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            Location = new Point(16, 10),
-            Size = new Size(660, 24),
+            AutoEllipsis = true,
+            Font = AppTheme.Font(10, FontStyle.Bold),
+            ForeColor = AppTheme.Text,
+            Location = new Point(18, 12),
+            Size = new Size(600, 24),
             Text = "Menghubungkan ke Host…",
         };
         header.Controls.Add(status);
         controlStatus = new Label
         {
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            Font = new Font("Segoe UI Semibold", 10, FontStyle.Bold),
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(16, 38),
-            Size = new Size(660, 32),
-            Text = "Kendali nonaktif · minta Host menekan \"Izinkan kendali\" di jendela berbagi.",
+            AutoEllipsis = true,
+            Font = AppTheme.Font(8.8f),
+            ForeColor = AppTheme.Muted,
+            Location = new Point(18, 39),
+            Size = new Size(600, 22),
+            Text = "Kendali nonaktif · minta Host menekan \"Izinkan kendali\".",
         };
         header.Controls.Add(controlStatus);
-        var fitButton = new Button
+        resolutionStatus = new Label
         {
-            Margin = new Padding(4, 0, 4, 0),
-            Size = new Size(80, 32),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            AutoSize = false,
+            Font = AppTheme.Font(8.4f),
+            ForeColor = AppTheme.Muted,
+            Size = new Size(222, 20),
+            Text = "Menunggu resolusi Host…",
+            TextAlign = ContentAlignment.MiddleRight,
+        };
+        header.Controls.Add(resolutionStatus);
+
+        var actions = new FlowLayoutPanel
+        {
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            FlowDirection = FlowDirection.LeftToRight,
+            Size = new Size(426, 38),
+            WrapContents = false,
+        };
+        var fitButton = new FlatButton
+        {
+            Glyph = "\uE9A6",
+            Margin = new Padding(0, 0, 6, 0),
+            Size = new Size(76, 34),
+            Style = FlatButtonStyle.Secondary,
             Text = "Fit",
         };
-        fitButton.Click += (_, _) => SetViewMode(fit: true);
-        headerActions.Controls.Add(fitButton);
-        var actualSizeButton = new Button
+        fitButton.Click += (_, _) => SetViewMode(ViewMode.Fit);
+        var actualButton = new FlatButton
         {
-            Margin = new Padding(0, 0, 4, 0),
-            Size = new Size(80, 32),
-            Text = "100%",
+            Margin = new Padding(0, 0, 6, 0),
+            Size = new Size(80, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "1:1",
         };
-        actualSizeButton.Click += (_, _) => SetViewMode(fit: false);
-        headerActions.Controls.Add(actualSizeButton);
-        var closeButton = new Button
+        actualButton.Click += (_, _) => SetViewMode(ViewMode.Host);
+        var settingsButton = new FlatButton
+        {
+            Glyph = "\uE713",
+            Margin = new Padding(0, 0, 6, 0),
+            Size = new Size(124, 34),
+            Style = FlatButtonStyle.Ghost,
+            Text = "Pengaturan",
+        };
+        settingsButton.Click += (_, _) => ToggleSettingsPanel();
+        var closeButton = new FlatButton
         {
             Margin = Padding.Empty,
-            Size = new Size(118, 32),
-            Text = "Tutup tampilan",
+            Size = new Size(96, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Tutup",
         };
         closeButton.Click += (_, _) => Close();
-        headerActions.Controls.Add(closeButton);
-        header.Controls.Add(headerActions);
+        actions.Controls.Add(fitButton);
+        actions.Controls.Add(actualButton);
+        actions.Controls.Add(settingsButton);
+        actions.Controls.Add(closeButton);
+        header.Controls.Add(actions);
+        header.Resize += (_, _) =>
+        {
+            actions.Location = new Point(
+                Math.Max(8, header.ClientSize.Width - actions.Width - 10),
+                9);
+            resolutionStatus.Location = new Point(
+                Math.Max(8, actions.Left - resolutionStatus.Width - 10),
+                11);
+            var labelWidth = Math.Max(120, resolutionStatus.Left - 28);
+            status.Width = labelWidth;
+            controlStatus.Width = labelWidth;
+        };
 
         viewport = new Panel
         {
             AutoScroll = false,
+            BackColor = Color.FromArgb(15, 23, 42),
             Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
         };
         screen = new PictureBox
         {
-            BackColor = Color.FromArgb(24, 28, 36),
+            BackColor = Color.FromArgb(15, 23, 42),
             Location = Point.Empty,
             SizeMode = PictureBoxSizeMode.Zoom,
         };
@@ -116,8 +199,19 @@ internal sealed class ScreenViewerForm : Form
         screen.MouseUp += (_, eventArgs) => SendMouseButton(eventArgs.Button, down: false, eventArgs.Location);
         screen.MouseWheel += (_, eventArgs) => SendWheel(eventArgs.Delta, eventArgs.Location);
         viewport.Controls.Add(screen);
-        Controls.Add(viewport);
-        Controls.Add(header);
+        root.Controls.Add(viewport, 0, 1);
+
+        var settings = BuildSettingsPanel();
+        settingsPanel = settings.Panel;
+        viewModeCombo = settings.ViewMode;
+        mouseModeCombo = settings.MouseMode;
+        sensitivityTrack = settings.Sensitivity;
+        sensitivityValue = settings.SensitivityValue;
+        invertScroll = settings.InvertScroll;
+        root.Controls.Add(settingsPanel, 1, 1);
+        header.SizeChanged += (_, _) => UpdateResolutionStatus();
+        viewport.Resize += (_, _) => UpdateResolutionStatus();
+
         Shown += async (_, _) => await ReceiveScreenAsync();
         KeyDown += OnKeyDown;
         KeyUp += OnKeyUp;
@@ -134,6 +228,367 @@ internal sealed class ScreenViewerForm : Form
             screen.Image?.Dispose();
             stop.Dispose();
         };
+    }
+
+    private (
+        Panel Panel,
+        ComboBox ViewMode,
+        ComboBox MouseMode,
+        TrackBar Sensitivity,
+        Label SensitivityValue,
+        CheckBox InvertScroll) BuildSettingsPanel()
+    {
+        ComboBox modeCombo;
+        ComboBox pointerCombo;
+        TrackBar sensitivityBar;
+        Label sensitivityLabel;
+        CheckBox invertCheck;
+        var panel = new Panel
+        {
+            BackColor = AppTheme.Surface,
+            Dock = DockStyle.Fill,
+            Padding = new Padding(20, 18, 20, 18),
+            Visible = false,
+        };
+
+        var content = new FlowLayoutPanel
+        {
+            AutoScroll = true,
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+        };
+        panel.Controls.Add(content);
+
+        var heading = AppTheme.Label("Tampilan & mouse", 12f, AppTheme.Text, FontStyle.Bold);
+        heading.Margin = new Padding(0, 0, 0, 4);
+        content.Controls.Add(heading);
+        var subtitle = new Label
+        {
+            AutoEllipsis = true,
+            Font = AppTheme.Font(8.6f),
+            ForeColor = AppTheme.Muted,
+            Margin = new Padding(0, 0, 0, 14),
+            Size = new Size(258, 36),
+            Text = "Atur cara layar Host ditampilkan dan bagaimana input dikirim.",
+        };
+        content.Controls.Add(subtitle);
+
+        content.Controls.Add(CreateFieldLabel("Mode tampilan"));
+        modeCombo = AppTheme.Combo();
+        modeCombo.Items.AddRange(new object[]
+        {
+            "Ikuti resolusi Host",
+            "Sesuaikan jendela (fit)",
+            "100%",
+            "75%",
+            "50%",
+        });
+        modeCombo.Margin = new Padding(0, 0, 0, 12);
+        modeCombo.SelectedIndex = 0;
+        modeCombo.Width = 258;
+        modeCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (!suppressViewModeChange)
+            {
+                SetViewMode(modeCombo.SelectedIndex switch
+                {
+                    0 => ViewMode.Host,
+                    2 => ViewMode.Percent100,
+                    3 => ViewMode.Percent75,
+                    4 => ViewMode.Percent50,
+                    _ => ViewMode.Fit,
+                });
+            }
+        };
+        content.Controls.Add(modeCombo);
+
+        var hostInfo = new Label
+        {
+            AutoEllipsis = true,
+            Font = AppTheme.Font(8.5f),
+            ForeColor = AppTheme.Muted,
+            Margin = new Padding(0, 0, 0, 16),
+            Size = new Size(258, 36),
+            Text = "Resolusi Host belum diterima.",
+        };
+        content.Controls.Add(hostInfo);
+        modeCombo.Tag = hostInfo;
+
+        content.Controls.Add(CreateSeparator());
+
+        content.Controls.Add(CreateFieldLabel("Mode mouse"));
+        pointerCombo = AppTheme.Combo();
+        pointerCombo.Items.AddRange(new object[]
+        {
+            "Mouse langsung",
+            "Touchpad (HP/tablet)",
+        });
+        pointerCombo.Margin = new Padding(0, 0, 0, 6);
+        pointerCombo.SelectedIndex = 0;
+        pointerCombo.Width = 258;
+        pointerCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (!suppressMouseModeChange)
+            {
+                SetMouseMode(pointerCombo.SelectedIndex == 1 ? MouseMode.Touchpad : MouseMode.Direct);
+            }
+        };
+        content.Controls.Add(pointerCombo);
+
+        var mouseHint = new Label
+        {
+            Font = AppTheme.Font(8.4f),
+            ForeColor = AppTheme.Muted,
+            Margin = new Padding(0, 0, 0, 12),
+            Size = new Size(258, 52),
+            Text = "Mouse langsung memetakan posisi kursor. Touchpad menggerakkan pointer secara relatif, cocok untuk HP atau tablet.",
+        };
+        content.Controls.Add(mouseHint);
+
+        content.Controls.Add(CreateFieldLabel("Sensitivitas touchpad"));
+        sensitivityBar = new TrackBar
+        {
+            LargeChange = 25,
+            Margin = new Padding(0, 0, 0, 0),
+            Maximum = 200,
+            Minimum = 50,
+            SmallChange = 10,
+            TickFrequency = 50,
+            TickStyle = TickStyle.None,
+            Value = 100,
+            Width = 258,
+        };
+        sensitivityLabel = AppTheme.MutedLabel("100%", 8.5f);
+        sensitivityBar.Scroll += (_, _) =>
+        {
+            sensitivity = sensitivityBar.Value / 100d;
+            sensitivityLabel.Text = $"{sensitivityBar.Value}%";
+        };
+        content.Controls.Add(sensitivityBar);
+        content.Controls.Add(sensitivityLabel);
+
+        invertCheck = new CheckBox
+        {
+            AutoSize = true,
+            Font = AppTheme.Font(9),
+            Margin = new Padding(0, 10, 0, 12),
+            Text = "Balik arah gulir",
+        };
+        invertCheck.CheckedChanged += (_, _) => invertScrollChecked = invertCheck.Checked;
+        content.Controls.Add(invertCheck);
+
+        var centerButton = new FlatButton
+        {
+            Glyph = "\uE81C",
+            Margin = new Padding(0, 0, 0, 8),
+            Size = new Size(150, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Pusatkan pointer",
+        };
+        centerButton.Click += (_, _) => ResetTouchpadPointer();
+        content.Controls.Add(centerButton);
+
+        var fullScreenButton = new FlatButton
+        {
+            Glyph = "\uE740",
+            Margin = new Padding(0, 0, 0, 12),
+            Size = new Size(150, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Layar penuh",
+        };
+        fullScreenButton.Click += (_, _) => ToggleFullScreen();
+        content.Controls.Add(fullScreenButton);
+
+        content.Controls.Add(CreateSeparator());
+        var shortcutHint = new Label
+        {
+            Font = AppTheme.Font(8.3f),
+            ForeColor = AppTheme.Muted,
+            Margin = new Padding(0, 0, 0, 0),
+            Size = new Size(258, 48),
+            Text = "F11: layar penuh · Esc: keluar dari layar penuh. Pengaturan ini hanya memengaruhi jendela tampilan.",
+        };
+        content.Controls.Add(shortcutHint);
+
+        panel.Resize += (_, _) =>
+        {
+            var width = Math.Max(220, panel.ClientSize.Width - 44);
+            foreach (Control control in content.Controls)
+            {
+                if (control is ComboBox or TrackBar or Label or CheckBox or FlatButton)
+                {
+                    control.Width = Math.Min(width, control.MaximumSize.Width > 0
+                        ? control.MaximumSize.Width
+                        : width);
+                }
+            }
+        };
+        return (panel, modeCombo, pointerCombo, sensitivityBar, sensitivityLabel, invertCheck);
+    }
+
+    private static Label CreateFieldLabel(string text)
+    {
+        var label = AppTheme.Label(text, 8.7f, AppTheme.Text, FontStyle.Bold);
+        label.Margin = new Padding(0, 0, 0, 5);
+        return label;
+    }
+
+    private static Panel CreateSeparator() => new()
+    {
+        BackColor = AppTheme.Border,
+        Height = 1,
+        Margin = new Padding(0, 6, 0, 14),
+        Width = 258,
+    };
+
+    private void ToggleSettingsPanel()
+    {
+        settingsPanel.Visible = !settingsPanel.Visible;
+        root.ColumnStyles[1].Width = settingsPanel.Visible ? SettingsPanelWidth : 0;
+        if (settingsPanel.Visible)
+        {
+            sensitivityTrack.Value = (int)Math.Round(sensitivity * 100);
+            sensitivityValue.Text = $"{sensitivityTrack.Value}%";
+            invertScroll.Checked = invertScrollChecked;
+        }
+        if (viewMode == ViewMode.Host && !hostResolution.IsEmpty)
+        {
+            FitWindowToHost(hostResolution);
+        }
+        ApplyScreenLayout();
+    }
+
+    private bool invertScrollChecked;
+
+    private void SetViewMode(ViewMode mode)
+    {
+        viewMode = mode;
+        suppressViewModeChange = true;
+        viewModeCombo.SelectedIndex = mode switch
+        {
+            ViewMode.Host => 0,
+            ViewMode.Fit => 1,
+            ViewMode.Percent100 => 2,
+            ViewMode.Percent75 => 3,
+            ViewMode.Percent50 => 4,
+            _ => 1,
+        };
+        suppressViewModeChange = false;
+
+        if (mode == ViewMode.Host && !hostResolution.IsEmpty)
+        {
+            FitWindowToHost(hostResolution);
+        }
+
+        ApplyScreenLayout();
+        UpdateResolutionStatus();
+    }
+
+    private void ApplyScreenLayout()
+    {
+        var fit = viewMode == ViewMode.Fit;
+        viewport.AutoScroll = !fit;
+        screen.Dock = fit ? DockStyle.Fill : DockStyle.None;
+        screen.Location = Point.Empty;
+        if (fit)
+        {
+            screen.SizeMode = PictureBoxSizeMode.Zoom;
+            screen.Size = viewport.ClientSize;
+            return;
+        }
+
+        if (hostResolution.IsEmpty)
+        {
+            screen.SizeMode = PictureBoxSizeMode.StretchImage;
+            return;
+        }
+
+        var scale = viewMode switch
+        {
+            ViewMode.Host => 1d,
+            ViewMode.Percent100 => 1d,
+            ViewMode.Percent75 => 0.75d,
+            ViewMode.Percent50 => 0.5d,
+            _ => 1d,
+        };
+        screen.SizeMode = scale == 1d
+            ? PictureBoxSizeMode.Normal
+            : PictureBoxSizeMode.StretchImage;
+        screen.Size = new Size(
+            Math.Max(1, (int)Math.Round(hostResolution.Width * scale)),
+            Math.Max(1, (int)Math.Round(hostResolution.Height * scale)));
+        UpdateResolutionStatus();
+    }
+
+    private void FitWindowToHost(Size resolution)
+    {
+        if (resolution.IsEmpty)
+        {
+            return;
+        }
+
+        userSizedWindow = true;
+        var working = Screen.FromControl(this).WorkingArea;
+        var maxWidth = Math.Max(640, working.Width - 80);
+        var maxHeight = Math.Max(480, working.Height - 120);
+        var headerHeight = fullScreen ? 0 : header.Height;
+        var width = Math.Min(resolution.Width, maxWidth);
+        var height = Math.Min(resolution.Height + headerHeight, maxHeight);
+        ClientSize = new Size(
+            Math.Max(640, width + (settingsPanel.Visible ? SettingsPanelWidth : 0)),
+            Math.Max(480, height));
+        CenterToScreen();
+    }
+
+    private void SizeWindowToHostAspect(Size resolution)
+    {
+        if (resolution.IsEmpty || userSizedWindow)
+        {
+            return;
+        }
+
+        var working = Screen.FromControl(this).WorkingArea;
+        var maxWidth = Math.Max(640, working.Width - 100);
+        var maxHeight = Math.Max(480, working.Height - 140);
+        var scale = Math.Min(
+            1d,
+            Math.Min(
+                (maxWidth - SettingsPanelWidth) / (double)resolution.Width,
+                (maxHeight - header.Height) / (double)resolution.Height));
+        scale = Math.Max(0.35d, scale);
+        var viewportWidth = Math.Max(640, (int)Math.Round(resolution.Width * scale));
+        var viewportHeight = Math.Max(420, (int)Math.Round(resolution.Height * scale));
+        ClientSize = new Size(viewportWidth, viewportHeight + header.Height);
+        CenterToScreen();
+    }
+
+    private void SetMouseMode(MouseMode mode)
+    {
+        mouseMode = mode;
+        suppressMouseModeChange = true;
+        mouseModeCombo.SelectedIndex = mode == MouseMode.Touchpad ? 1 : 0;
+        suppressMouseModeChange = false;
+        if (mode == MouseMode.Touchpad)
+        {
+            ResetTouchpadPointer();
+        }
+    }
+
+    private void ResetTouchpadPointer()
+    {
+        pointerX = 0.5;
+        pointerY = 0.5;
+        lastTouchpadPoint = new Point(screen.ClientSize.Width / 2, screen.ClientSize.Height / 2);
+        suppressNextTouchpadMove = true;
+        if (!screen.IsDisposed && screen.IsHandleCreated)
+        {
+            Cursor.Position = screen.PointToScreen(lastTouchpadPoint);
+        }
+        if (controlEnabled)
+        {
+            _ = SendInputAsync(new { type = "input", kind = "mouse-move", x = pointerX, y = pointerY });
+        }
     }
 
     private async Task ReceiveScreenAsync()
@@ -281,15 +736,15 @@ internal sealed class ScreenViewerForm : Form
         {
             pressedKeys.Clear();
             pressedButtons.Clear();
-            controlStatus.ForeColor = Color.FromArgb(112, 121, 139);
+            controlStatus.ForeColor = AppTheme.Muted;
             controlStatus.Text = "Kendali nonaktif · Host hanya mengizinkan tampilan layar.";
-            viewport.BackColor = Color.FromArgb(245, 247, 251);
+            viewport.BackColor = Color.FromArgb(15, 23, 42);
         }
         else
         {
-            controlStatus.ForeColor = Color.FromArgb(178, 34, 34);
+            controlStatus.ForeColor = AppTheme.Danger;
             controlStatus.Text = "Kendali AKTIF · keyboard dan mouse Anda mengendalikan Host.";
-            viewport.BackColor = Color.FromArgb(178, 34, 34);
+            viewport.BackColor = Color.FromArgb(127, 29, 29);
         }
     }
 
@@ -297,6 +752,12 @@ internal sealed class ScreenViewerForm : Form
     {
         if (!controlEnabled)
         {
+            return;
+        }
+
+        if (mouseMode == MouseMode.Touchpad)
+        {
+            MoveTouchpadPointer(location);
             return;
         }
 
@@ -314,12 +775,70 @@ internal sealed class ScreenViewerForm : Form
         _ = SendInputAsync(new { type = "input", kind = "mouse-move", x, y });
     }
 
-    private void SendMouseButton(MouseButtons button, bool down, Point location)
+    private void MoveTouchpadPointer(Point location)
     {
-        if (!controlEnabled || !TryGetNormalizedPoint(location, out var x, out var y))
+        if (suppressNextTouchpadMove)
+        {
+            suppressNextTouchpadMove = false;
+            lastTouchpadPoint = location;
+            return;
+        }
+
+        if (screen.ClientSize.Width <= 0 || screen.ClientSize.Height <= 0)
         {
             return;
         }
+
+        var deltaX = location.X - lastTouchpadPoint.X;
+        var deltaY = location.Y - lastTouchpadPoint.Y;
+        lastTouchpadPoint = location;
+        if (deltaX == 0 && deltaY == 0)
+        {
+            return;
+        }
+
+        pointerX = Math.Clamp(
+            pointerX + (deltaX * sensitivity / screen.ClientSize.Width),
+            0,
+            1);
+        pointerY = Math.Clamp(
+            pointerY + (deltaY * sensitivity / screen.ClientSize.Height),
+            0,
+            1);
+        _ = SendInputAsync(new { type = "input", kind = "mouse-move", x = pointerX, y = pointerY });
+
+        var margin = 12;
+        if (location.X <= margin ||
+            location.Y <= margin ||
+            location.X >= screen.ClientSize.Width - margin ||
+            location.Y >= screen.ClientSize.Height - margin)
+        {
+            var center = new Point(screen.ClientSize.Width / 2, screen.ClientSize.Height / 2);
+            lastTouchpadPoint = center;
+            suppressNextTouchpadMove = true;
+            Cursor.Position = screen.PointToScreen(center);
+        }
+    }
+
+    private void SendMouseButton(MouseButtons button, bool down, Point location)
+    {
+        if (!controlEnabled)
+        {
+            return;
+        }
+
+        double x;
+        double y;
+        if (mouseMode == MouseMode.Touchpad)
+        {
+            x = pointerX;
+            y = pointerY;
+        }
+        else if (!TryGetNormalizedPoint(location, out x, out y))
+        {
+            return;
+        }
+
         var name = button switch
         {
             MouseButtons.Left => "left",
@@ -348,16 +867,49 @@ internal sealed class ScreenViewerForm : Form
 
     private void SendWheel(int delta, Point location)
     {
-        if (!controlEnabled || !TryGetNormalizedPoint(location, out var x, out var y))
+        if (!controlEnabled)
         {
             return;
         }
 
-        _ = SendInputAsync(new { type = "input", kind = "wheel", delta, x, y });
+        double x;
+        double y;
+        if (mouseMode == MouseMode.Touchpad)
+        {
+            x = pointerX;
+            y = pointerY;
+        }
+        else if (!TryGetNormalizedPoint(location, out x, out y))
+        {
+            return;
+        }
+
+        _ = SendInputAsync(new
+        {
+            type = "input",
+            kind = "wheel",
+            delta = invertScrollChecked ? -delta : delta,
+            x,
+            y,
+        });
     }
 
     private void OnKeyDown(object? sender, KeyEventArgs eventArgs)
     {
+        if (eventArgs.KeyCode == Keys.F11)
+        {
+            ToggleFullScreen();
+            eventArgs.Handled = true;
+            eventArgs.SuppressKeyPress = true;
+            return;
+        }
+        if (eventArgs.KeyCode == Keys.Escape && fullScreen)
+        {
+            ToggleFullScreen();
+            eventArgs.Handled = true;
+            eventArgs.SuppressKeyPress = true;
+            return;
+        }
         if (!controlEnabled || eventArgs.KeyCode == Keys.None)
         {
             return;
@@ -528,24 +1080,98 @@ internal sealed class ScreenViewerForm : Form
         var next = new Bitmap(image);
         var previous = screen.Image;
         screen.Image = next;
-        if (!fitToWindow)
+        var firstFrame = hostResolution.IsEmpty;
+        if (next.Size != hostResolution)
         {
-            screen.Size = next.Size;
+            hostResolution = next.Size;
+            if (viewMode == ViewMode.Host)
+            {
+                FitWindowToHost(hostResolution);
+            }
+            else if (firstFrame)
+            {
+                SizeWindowToHostAspect(hostResolution);
+            }
+            ApplyScreenLayout();
         }
         previous?.Dispose();
+        UpdateResolutionStatus();
     }
 
-    private void SetViewMode(bool fit)
+    private void UpdateResolutionStatus()
     {
-        fitToWindow = fit;
-        viewport.AutoScroll = !fit;
-        screen.Dock = fit ? DockStyle.Fill : DockStyle.None;
-        screen.SizeMode = fit ? PictureBoxSizeMode.Zoom : PictureBoxSizeMode.Normal;
-        screen.Location = Point.Empty;
-        if (!fit && screen.Image is not null)
+        if (hostResolution.IsEmpty)
         {
-            screen.Size = screen.Image.Size;
+            resolutionStatus.Text = "Menunggu resolusi Host…";
+            return;
         }
-        viewport.AutoScrollPosition = Point.Empty;
+
+        var scale = GetEffectiveScale();
+        var percent = (int)Math.Round(scale * 100);
+        resolutionStatus.Text = $"Host {hostResolution.Width}×{hostResolution.Height} · {percent}%";
+        if (viewModeCombo.Tag is Label hostInfo)
+        {
+            hostInfo.Text = $"Resolusi Host: {hostResolution.Width}×{hostResolution.Height}. " +
+                            $"Jendela saat ini menampilkan {percent}%.";
+        }
     }
+
+    private double GetEffectiveScale()
+    {
+        if (hostResolution.IsEmpty)
+        {
+            return 1;
+        }
+
+        return viewMode switch
+        {
+            ViewMode.Fit => Math.Min(
+                screen.ClientSize.Width / (double)hostResolution.Width,
+                screen.ClientSize.Height / (double)hostResolution.Height),
+            ViewMode.Percent75 => 0.75d,
+            ViewMode.Percent50 => 0.5d,
+            _ => 1d,
+        };
+    }
+
+    private void ToggleFullScreen()
+    {
+        fullScreen = !fullScreen;
+        if (fullScreen)
+        {
+            previousBorderStyle = FormBorderStyle;
+            previousWindowState = WindowState;
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState = FormWindowState.Normal;
+            WindowState = FormWindowState.Maximized;
+            header.Visible = false;
+            settingsPanel.Visible = false;
+            root.RowStyles[0].Height = 0;
+            root.ColumnStyles[1].Width = 0;
+        }
+        else
+        {
+            FormBorderStyle = previousBorderStyle;
+            WindowState = previousWindowState;
+            header.Visible = true;
+            root.RowStyles[0].Height = 76;
+        }
+
+        ApplyScreenLayout();
+    }
+}
+
+internal enum ViewMode
+{
+    Host,
+    Fit,
+    Percent100,
+    Percent75,
+    Percent50,
+}
+
+internal enum MouseMode
+{
+    Direct,
+    Touchpad,
 }

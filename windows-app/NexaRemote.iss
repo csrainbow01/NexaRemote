@@ -40,6 +40,7 @@ WizardStyle=modern
 SetupIconFile=Assets\NexaRemote.ico
 WizardImageFile=Assets\wizard-large.png
 WizardSmallImageFile=Assets\wizard-small.png
+InfoBeforeFile=Assets\privacy-notice.txt
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

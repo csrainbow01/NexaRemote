@@ -61,9 +61,17 @@ $compilerArguments = @(
     "/DOutputDir=`"$installerDirectory`"",
     $scriptPath
 )
-& $compiler @compilerArguments
-if ($LASTEXITCODE -ne 0) {
-    throw "Inno Setup failed with exit code $LASTEXITCODE."
+$previousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $compiler @compilerArguments
+    $compilerExitCode = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $previousErrorAction
+}
+if ($compilerExitCode -ne 0) {
+    throw "Inno Setup failed with exit code $compilerExitCode."
 }
 
 $installerName = "NexaRemoteSetup-build-$nextBuildNumber.exe"

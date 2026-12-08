@@ -6,20 +6,18 @@ using NexaRemote.Windows.Shared;
 
 namespace NexaRemote.App;
 
-internal sealed class MainForm : Form
+internal sealed class RemoteSupportView : UserControl
 {
-    private readonly Label accountStatus;
-    private readonly Button backButton;
-    private CheckBox allowSupport = null!;
+    private ToggleSwitch allowSupport = null!;
     private Label deviceIdValue = null!;
     private Label verificationCodeValue = null!;
     private ComboBox refreshPolicy = null!;
-    private Button refreshCodeButton = null!;
-    private Button copyCodeButton = null!;
+    private FlatButton refreshCodeButton = null!;
+    private FlatButton copyCodeButton = null!;
     private Label hostStatus = null!;
     private TextBox partnerId = null!;
     private TextBox partnerCode = null!;
-    private Button connectButton = null!;
+    private FlatButton connectButton = null!;
     private Label controllerStatus = null!;
     private readonly System.Windows.Forms.Timer sessionTimer;
     private DeviceIdentity? hostIdentity;
@@ -27,122 +25,167 @@ internal sealed class MainForm : Form
     private RemoteApiClient? api;
     private RemoteApiClient.DeviceResponse? hostDevice;
     private long? codeExpiresAtUnixMs;
-    private string verificationCode = "";
+    private string verificationCode = string.Empty;
     private string refreshPolicyValue = "AfterEverySessionEnds";
     private bool supportEnabled;
     private bool suppressSettingsEvents;
     private bool polling;
     private bool closing;
+    private bool shutdownStarted;
     private Guid? requestedSessionId;
     private ScreenViewerForm? viewer;
     private CancellationTokenSource? activeShareCancellation;
     private Guid? activeShareSessionId;
     private DateTime nextCodeRefreshCheck;
 
-    public MainForm()
+    public RemoteSupportView()
     {
-        Text = "Nexa Remote - Remote Support";
-        StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(720, 570);
-        ClientSize = new Size(850, 610);
-        BackColor = Color.FromArgb(245, 247, 251);
-        Font = new Font("Segoe UI", 10);
+        BackColor = AppTheme.Canvas;
+        Font = AppTheme.Font(10);
+        Dock = DockStyle.Fill;
 
         var root = new TableLayoutPanel
         {
+            AutoScroll = true,
+            BackColor = AppTheme.Canvas,
             ColumnCount = 1,
             Dock = DockStyle.Fill,
-            Padding = new Padding(24),
+            Padding = new Padding(0, 0, 4, 0),
             RowCount = 4,
         };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 222));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 202));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 208));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 188));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(root);
 
-        var header = new Panel { Dock = DockStyle.Fill };
-        header.Controls.Add(new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI Semibold", 22, FontStyle.Bold),
-            ForeColor = Color.FromArgb(32, 40, 58),
-            Location = new Point(0, 5),
-            Text = "Remote Support",
-        });
-        accountStatus = new Label
-        {
-            AutoEllipsis = true,
-            AutoSize = false,
-            ForeColor = Color.FromArgb(84, 99, 130),
-            Margin = new Padding(0, 4, 8, 0),
-            Size = new Size(166, 28),
-            Text = "Koneksi tanpa akun",
-            TextAlign = ContentAlignment.MiddleRight,
-        };
-        backButton = new Button
-        {
-            Margin = Padding.Empty,
-            Size = new Size(132, 34),
-            Text = "Kembali",
-        };
-        backButton.Click += (_, _) => Close();
-        var headerActions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Right,
-            FlowDirection = FlowDirection.LeftToRight,
-            Padding = Padding.Empty,
-            Size = new Size(310, 40),
-            WrapContents = false,
-        };
-        headerActions.Controls.Add(accountStatus);
-        headerActions.Controls.Add(backButton);
-        header.Controls.Add(headerActions);
+        var header = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 10) };
+        var heading = AppTheme.Label(
+            "Dukungan jarak jauh",
+            16f,
+            AppTheme.Text,
+            FontStyle.Bold);
+        heading.Location = new Point(0, 0);
+        header.Controls.Add(heading);
+        var subheading = AppTheme.MutedLabel(
+            "Gunakan kode sementara, tanpa perlu login. Host selalu memegang kendali.");
+        subheading.Location = new Point(1, 27);
+        header.Controls.Add(subheading);
         root.Controls.Add(header, 0, 0);
 
-        root.Controls.Add(CreateThisDeviceCard(), 0, 1);
-        root.Controls.Add(CreatePartnerCard(), 0, 2);
+        root.Controls.Add(BuildThisDeviceCard(), 0, 1);
+        root.Controls.Add(BuildPartnerCard(), 0, 2);
         root.Controls.Add(new Label
         {
-            AutoSize = true,
+            AutoEllipsis = true,
             Dock = DockStyle.Fill,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Text = "Kode sementara diperlukan untuk setiap koneksi. Saat berbagi, Host menampilkan jendela aktif dengan tombol Hentikan.",
-            TextAlign = ContentAlignment.MiddleLeft,
+            Font = AppTheme.Font(8.8f),
+            ForeColor = AppTheme.Muted,
+            Padding = new Padding(2, 10, 2, 0),
+            Text = "Kode sementara berlaku untuk satu koneksi. Saat berbagi, Host menampilkan jendela aktif dengan tombol Hentikan.",
+            TextAlign = ContentAlignment.TopLeft,
         }, 0, 3);
 
         LoadIdentities();
         sessionTimer = new System.Windows.Forms.Timer { Interval = 2000 };
         sessionTimer.Tick += async (_, _) => await PollAsync();
         Load += async (_, _) => await InitializeGuestSupportAsync();
-        FormClosing += async (_, e) => await CloseSafelyAsync(e);
-        FormClosed += (_, _) =>
-        {
-            sessionTimer.Stop();
-            sessionTimer.Dispose();
-            StopActiveViews();
-            api?.Dispose();
-        };
     }
 
-    private Panel CreateThisDeviceCard()
+    public async Task ShutdownAsync()
     {
-        var card = CreateCard();
-        card.Controls.Add(new Label
+        if (shutdownStarted)
         {
-            AutoSize = true,
-            Font = new Font("Segoe UI Semibold", 12, FontStyle.Bold),
-            Location = new Point(18, 14),
-            Text = "This Device",
-        });
-        allowSupport = new CheckBox
+            return;
+        }
+
+        shutdownStarted = true;
+        closing = true;
+        sessionTimer.Stop();
+        StopActiveViews();
+
+        if (api is not null && hostDevice is not null && hostIdentity is not null && supportEnabled)
         {
-            Anchor = AnchorStyles.Top | AnchorStyles.Left,
-            AutoSize = true,
-            Enabled = false,
-            Location = new Point(18, 14),
-            Text = "Allow Remote Support",
+            try
+            {
+                await api.SetSupportSettingsAsync(
+                    hostDevice,
+                    hostIdentity,
+                    enabled: false,
+                    refreshPolicy: refreshPolicyValue,
+                    cancellationToken: CancellationToken.None);
+            }
+            catch (Exception ex) when (
+                ex is RemoteApiException or HttpRequestException or TaskCanceledException)
+            {
+            }
+        }
+
+        api?.Dispose();
+        api = null;
+    }
+
+    private RoundedPanel BuildThisDeviceCard()
+    {
+        var card = new RoundedPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 14),
+            Padding = new Padding(20, 16, 20, 14),
         };
+
+        var grid = new TableLayoutPanel
+        {
+            ColumnCount = 3,
+            Dock = DockStyle.Fill,
+            RowCount = 5,
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        card.Controls.Add(grid);
+
+        var titleRow = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            Dock = DockStyle.Fill,
+            RowCount = 1,
+        };
+        titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        titleRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var thisDeviceTitle = AppTheme.Label("Perangkat ini", 11f, AppTheme.Text, FontStyle.Bold);
+        thisDeviceTitle.Anchor = AnchorStyles.Left;
+        titleRow.Controls.Add(thisDeviceTitle, 0, 0);
+
+        var allowPanel = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            Margin = Padding.Empty,
+            WrapContents = false,
+        };
+        var allowLabel = AppTheme.Label("Izinkan Remote Support", 8.8f, AppTheme.Muted, FontStyle.Bold);
+        allowLabel.AutoSize = false;
+        allowLabel.Margin = new Padding(0, 4, 0, 0);
+        allowLabel.Size = new Size(150, 20);
+        allowLabel.TextAlign = ContentAlignment.MiddleRight;
+        allowSupport = new ToggleSwitch
+        {
+            AccessibleName = "Izinkan Remote Support",
+            Margin = new Padding(8, 1, 0, 0),
+        };
+        allowPanel.Controls.Add(allowLabel);
+        allowPanel.Controls.Add(allowSupport);
+        titleRow.Controls.Add(allowPanel, 1, 0);
+
         allowSupport.CheckedChanged += async (_, _) =>
         {
             if (!suppressSettingsEvents)
@@ -150,94 +193,74 @@ internal sealed class MainForm : Form
                 await SetSupportEnabledAsync(allowSupport.Checked);
             }
         };
-        card.Controls.Add(allowSupport);
-        card.Resize += (_, _) =>
-        {
-            allowSupport.Left = Math.Max(
-                18,
-                card.ClientSize.Width - allowSupport.PreferredSize.Width - 18);
-        };
+        grid.Controls.Add(titleRow, 0, 0);
+        grid.SetColumnSpan(titleRow, 3);
 
-        card.Controls.Add(new Label
-        {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(18, 54),
-            Text = "Device ID",
-        });
-        deviceIdValue = new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI Semibold", 16, FontStyle.Bold),
-            ForeColor = Color.FromArgb(32, 40, 58),
-            Location = new Point(18, 76),
-            Text = "—",
-        };
-        card.Controls.Add(deviceIdValue);
+        grid.Controls.Add(AppTheme.MutedLabel("Device ID", 8.5f), 0, 1);
+        grid.Controls.Add(AppTheme.MutedLabel("Kode verifikasi", 8.5f), 1, 1);
 
-        card.Controls.Add(new Label
+        deviceIdValue = AppTheme.Label("—", 17f, AppTheme.Text, FontStyle.Bold);
+        deviceIdValue.Dock = DockStyle.Fill;
+        deviceIdValue.TextAlign = ContentAlignment.MiddleLeft;
+        grid.Controls.Add(deviceIdValue, 0, 2);
+
+        verificationCodeValue = AppTheme.Label("—", 17f, AppTheme.Accent, FontStyle.Bold);
+        verificationCodeValue.Dock = DockStyle.Fill;
+        verificationCodeValue.TextAlign = ContentAlignment.MiddleLeft;
+        grid.Controls.Add(verificationCodeValue, 1, 2);
+
+        var codeActions = new FlowLayoutPanel
         {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(205, 54),
-            Text = "Verification Code",
-        });
-        verificationCodeValue = new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI Semibold", 16, FontStyle.Bold),
-            ForeColor = Color.FromArgb(32, 40, 58),
-            Location = new Point(205, 76),
-            Text = "—",
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            Padding = new Padding(0, 4, 0, 0),
+            WrapContents = false,
         };
-        card.Controls.Add(verificationCodeValue);
-        copyCodeButton = new Button
+        copyCodeButton = new FlatButton
         {
             Enabled = false,
-            Location = new Point(370, 75),
-            Size = new Size(90, 32),
-            Text = "Copy",
+            Glyph = "\uE8C8",
+            Size = new Size(100, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Salin",
         };
         copyCodeButton.Click += (_, _) => CopyVerificationCode();
-        card.Controls.Add(copyCodeButton);
-        refreshCodeButton = new Button
+        refreshCodeButton = new FlatButton
         {
             Enabled = false,
-            Location = new Point(468, 75),
-            Size = new Size(110, 32),
-            Text = "Refresh Now",
+            Glyph = "\uE72C",
+            Margin = new Padding(8, 0, 0, 0),
+            Size = new Size(120, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Kode baru",
         };
         refreshCodeButton.Click += async (_, _) => await RefreshCodeAsync();
-        card.Controls.Add(refreshCodeButton);
+        codeActions.Controls.Add(copyCodeButton);
+        codeActions.Controls.Add(refreshCodeButton);
+        grid.Controls.Add(codeActions, 2, 2);
 
-        card.Controls.Add(new Label
+        var methodPanel = new FlowLayoutPanel
         {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(18, 126),
-            Text = "Verification Method: Temporary Code Only",
-        });
-        card.Controls.Add(new Label
-        {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(350, 126),
-            Text = "Refresh Code:",
-        });
-        refreshPolicy = new ComboBox
-        {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Enabled = false,
-            Location = new Point(450, 122),
-            Size = new Size(210, 30),
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
         };
+        var method = AppTheme.MutedLabel("Metode: kode sementara", 8.5f);
+        method.Margin = new Padding(0, 7, 24, 0);
+        methodPanel.Controls.Add(method);
+        var policyLabel = AppTheme.MutedLabel("Perbarui kode:", 8.5f);
+        policyLabel.Margin = new Padding(0, 7, 8, 0);
+        methodPanel.Controls.Add(policyLabel);
+        refreshPolicy = AppTheme.Combo();
+        refreshPolicy.Enabled = false;
+        refreshPolicy.Size = new Size(190, 28);
         refreshPolicy.Items.AddRange(new object[]
         {
-            new RefreshPolicyOption("AfterEverySessionEnds", "After Every Session Ends"),
-            new RefreshPolicyOption("EveryHour", "Every Hour"),
-            new RefreshPolicyOption("Every12Hours", "Every 12 Hours"),
-            new RefreshPolicyOption("Every24Hours", "Every 24 Hours"),
-            new RefreshPolicyOption("Off", "Off"),
+            new RefreshPolicyOption("AfterEverySessionEnds", "Setelah setiap sesi"),
+            new RefreshPolicyOption("EveryHour", "Setiap jam"),
+            new RefreshPolicyOption("Every12Hours", "Setiap 12 jam"),
+            new RefreshPolicyOption("Every24Hours", "Setiap 24 jam"),
+            new RefreshPolicyOption("Off", "Nonaktif"),
         });
         refreshPolicy.SelectedIndex = 0;
         refreshPolicy.SelectedIndexChanged += async (_, _) =>
@@ -247,126 +270,135 @@ internal sealed class MainForm : Form
                 await UpdateRefreshPolicyAsync();
             }
         };
-        card.Controls.Add(refreshPolicy);
+        methodPanel.Controls.Add(refreshPolicy);
+        grid.Controls.Add(methodPanel, 0, 3);
+        grid.SetColumnSpan(methodPanel, 3);
+
         hostStatus = new Label
         {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(84, 99, 130),
-            Location = new Point(18, 166),
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Font = AppTheme.Font(8.8f),
+            ForeColor = AppTheme.Muted,
             Text = "Menyiapkan Remote Support tanpa login…",
+            TextAlign = ContentAlignment.MiddleLeft,
         };
-        card.Controls.Add(hostStatus);
+        grid.Controls.Add(hostStatus, 0, 4);
+        grid.SetColumnSpan(hostStatus, 3);
         return card;
     }
 
-    private Panel CreatePartnerCard()
+    private RoundedPanel BuildPartnerCard()
     {
-        var card = CreateCard();
-        card.Controls.Add(new Label
+        var card = new RoundedPanel
         {
-            AutoSize = true,
-            Font = new Font("Segoe UI Semibold", 12, FontStyle.Bold),
-            Location = new Point(18, 14),
-            Text = "Control Partner's Device",
-        });
-        card.Controls.Add(new Label
-        {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(18, 44),
-            Text = "Enter the partner's Device ID and temporary verification code.",
-        });
-        card.Controls.Add(new Label
-        {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(18, 82),
-            Text = "Partner's Device ID",
-        });
-        card.Controls.Add(new Label
-        {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(250, 82),
-            Text = "Verification Code",
-        });
-        partnerId = new TextBox
-        {
-            Enabled = false,
-            Location = new Point(18, 106),
-            MaxLength = 9,
-            PlaceholderText = "Enter Device ID",
-            Size = new Size(210, 32),
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 14),
+            Padding = new Padding(20, 14, 20, 14),
         };
+
+        var grid = new TableLayoutPanel
+        {
+            ColumnCount = 3,
+            Dock = DockStyle.Fill,
+            RowCount = 5,
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        card.Controls.Add(grid);
+
+        var heading = AppTheme.Label("Kendalikan perangkat partner", 11f, AppTheme.Text, FontStyle.Bold);
+        grid.Controls.Add(heading, 0, 0);
+        grid.SetColumnSpan(heading, 3);
+
+        var description = AppTheme.MutedLabel(
+            "Masukkan Device ID dan kode sementara yang ditampilkan di perangkat partner.",
+            8.8f);
+        grid.Controls.Add(description, 0, 1);
+        grid.SetColumnSpan(description, 3);
+
+        grid.Controls.Add(AppTheme.MutedLabel("Device ID partner", 8.5f), 0, 2);
+        grid.Controls.Add(AppTheme.MutedLabel("Kode verifikasi", 8.5f), 1, 2);
+
+        partnerId = AppTheme.TextBox("Contoh: 123456789");
+        partnerId.Dock = DockStyle.Fill;
+        partnerId.Enabled = false;
+        partnerId.Font = AppTheme.Font(10.5f, FontStyle.Bold);
+        partnerId.MaxLength = 9;
+        partnerId.Margin = new Padding(0, 2, 12, 2);
         partnerId.TextChanged += (_, _) => UpdateConnectButton();
-        card.Controls.Add(partnerId);
-        partnerCode = new TextBox
-        {
-            CharacterCasing = CharacterCasing.Upper,
-            Enabled = false,
-            Location = new Point(250, 106),
-            MaxLength = 8,
-            PlaceholderText = "Verification Code",
-            Size = new Size(210, 32),
-        };
+        grid.Controls.Add(partnerId, 0, 3);
+
+        partnerCode = AppTheme.TextBox("8 karakter");
+        partnerCode.CharacterCasing = CharacterCasing.Upper;
+        partnerCode.Dock = DockStyle.Fill;
+        partnerCode.Enabled = false;
+        partnerCode.Font = AppTheme.Font(10.5f, FontStyle.Bold);
+        partnerCode.MaxLength = 8;
+        partnerCode.Margin = new Padding(0, 2, 12, 2);
         partnerCode.TextChanged += (_, _) => UpdateConnectButton();
-        card.Controls.Add(partnerCode);
-        connectButton = new Button
+        grid.Controls.Add(partnerCode, 1, 3);
+
+        connectButton = new FlatButton
         {
+            Dock = DockStyle.Fill,
             Enabled = false,
-            Location = new Point(480, 105),
-            Size = new Size(120, 34),
-            Text = "Connect",
+            Glyph = "\uE8AF",
+            Margin = new Padding(4, 2, 0, 2),
+            Style = FlatButtonStyle.Primary,
+            Text = "Hubungkan",
         };
         connectButton.Click += async (_, _) => await ConnectAsync();
-        card.Controls.Add(connectButton);
+        grid.Controls.Add(connectButton, 2, 3);
+
         controllerStatus = new Label
         {
-            AutoSize = true,
-            ForeColor = Color.FromArgb(84, 99, 130),
-            Location = new Point(18, 155),
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Font = AppTheme.Font(8.8f),
+            ForeColor = AppTheme.Muted,
             Text = "Masukkan Device ID dan kode sementara.",
+            TextAlign = ContentAlignment.MiddleLeft,
         };
-        card.Controls.Add(controllerStatus);
+        grid.Controls.Add(controllerStatus, 0, 4);
+        grid.SetColumnSpan(controllerStatus, 3);
         return card;
     }
-
-    private static Panel CreateCard() => new()
-    {
-        BackColor = Color.White,
-        BorderStyle = BorderStyle.FixedSingle,
-        Dock = DockStyle.Fill,
-        Margin = new Padding(0, 0, 0, 12),
-    };
 
     private void LoadIdentities()
     {
         try
         {
             hostIdentity = DeviceIdentity.LoadOrCreate(DeviceKeyRole.Host);
-            hostStatus.Text = "Host identity ready. Remote Support is off.";
+            hostStatus.Text = "Identitas Host siap. Remote Support masih nonaktif.";
         }
         catch (CryptographicException ex)
         {
-            hostStatus.Text = $"Host identity unavailable: {ex.Message}";
+            hostStatus.Text = $"Identitas Host tidak tersedia: {ex.Message}";
         }
         catch (PlatformNotSupportedException ex)
         {
-            hostStatus.Text = $"Windows is required for Host identity: {ex.Message}";
+            hostStatus.Text = $"Windows diperlukan untuk identitas Host: {ex.Message}";
         }
 
         try
         {
             controllerIdentity = DeviceIdentity.LoadOrCreate(DeviceKeyRole.Controller);
-            controllerStatus.Text = "Controller identity ready.";
+            controllerStatus.Text = "Identitas Controller siap.";
         }
         catch (CryptographicException ex)
         {
-            controllerStatus.Text = $"Controller identity unavailable: {ex.Message}";
+            controllerStatus.Text = $"Identitas Controller tidak tersedia: {ex.Message}";
         }
         catch (PlatformNotSupportedException ex)
         {
-            controllerStatus.Text = $"Windows is required for Controller identity: {ex.Message}";
+            controllerStatus.Text = $"Windows diperlukan untuk identitas Controller: {ex.Message}";
         }
     }
 
@@ -374,12 +406,15 @@ internal sealed class MainForm : Form
     {
         if (hostIdentity is null || controllerIdentity is null)
         {
-            MessageBox.Show(this, "Identitas perangkat tidak tersedia.", "Remote Support",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(
+                FindForm(),
+                "Identitas perangkat tidak tersedia.",
+                "Remote Support",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
             return;
         }
 
-        backButton.Enabled = false;
         hostStatus.Text = "Menyiapkan koneksi Remote Support tanpa akun…";
         try
         {
@@ -423,27 +458,35 @@ internal sealed class MainForm : Form
         catch (RemoteApiException ex)
         {
             ResetSupportUi();
-            accountStatus.Text = "Server menolak koneksi";
-            MessageBox.Show(this, ex.Message, "Remote Support",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            hostStatus.Text = "Server menolak koneksi";
+            MessageBox.Show(
+                FindForm(),
+                ex.Message,
+                "Remote Support",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
         }
         catch (HttpRequestException ex)
         {
             ResetSupportUi();
-            accountStatus.Text = "Server tidak tersedia";
-            MessageBox.Show(this, $"Tidak dapat terhubung ke server.\n{ex.Message}",
-                "Remote Support", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            hostStatus.Text = "Server tidak tersedia";
+            MessageBox.Show(
+                FindForm(),
+                $"Tidak dapat terhubung ke server.\n{ex.Message}",
+                "Remote Support",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
         }
         catch (TaskCanceledException ex)
         {
             ResetSupportUi();
-            accountStatus.Text = "Waktu koneksi habis";
-            MessageBox.Show(this, $"Permintaan ke server melewati batas waktu.\n{ex.Message}",
-                "Remote Support", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        finally
-        {
-            backButton.Enabled = true;
+            hostStatus.Text = "Waktu koneksi habis";
+            MessageBox.Show(
+                FindForm(),
+                $"Permintaan ke server melewati batas waktu.\n{ex.Message}",
+                "Remote Support",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
         }
     }
 
@@ -453,7 +496,7 @@ internal sealed class MainForm : Form
         api = null;
         hostDevice = null;
         supportEnabled = false;
-        verificationCode = "";
+        verificationCode = string.Empty;
         codeExpiresAtUnixMs = null;
         requestedSessionId = null;
         suppressSettingsEvents = true;
@@ -492,8 +535,8 @@ internal sealed class MainForm : Form
             supportEnabled = updated.Enabled;
             ApplySupportSettings(updated);
             hostStatus.Text = supportEnabled
-                ? "Remote Support is on. Share the temporary code only with someone you trust."
-                : "Remote Support is off. Active sessions are stopped.";
+                ? "Remote Support aktif. Bagikan kode hanya kepada orang yang Anda percaya."
+                : "Remote Support nonaktif. Sesi aktif dihentikan.";
             if (!supportEnabled)
             {
                 activeShareCancellation?.Cancel();
@@ -502,17 +545,17 @@ internal sealed class MainForm : Form
         catch (RemoteApiException ex)
         {
             SetAllowSupportChecked(supportEnabled);
-            hostStatus.Text = $"Could not update Remote Support: {ex.Message}";
+            hostStatus.Text = $"Tidak dapat mengubah Remote Support: {ex.Message}";
         }
         catch (HttpRequestException ex)
         {
             SetAllowSupportChecked(supportEnabled);
-            hostStatus.Text = $"Server unavailable: {ex.Message}";
+            hostStatus.Text = $"Server tidak tersedia: {ex.Message}";
         }
         catch (TaskCanceledException ex)
         {
             SetAllowSupportChecked(supportEnabled);
-            hostStatus.Text = $"Timed out updating Remote Support: {ex.Message}";
+            hostStatus.Text = $"Waktu perubahan Remote Support habis: {ex.Message}";
         }
         finally
         {
@@ -545,23 +588,23 @@ internal sealed class MainForm : Form
             refreshPolicyValue = updated.RefreshPolicy;
             ApplySupportSettings(updated);
             hostStatus.Text = supportEnabled
-                ? "Refresh policy updated. A new verification code was created."
-                : "Refresh policy updated.";
+                ? "Kebijakan pembaruan disimpan. Kode verifikasi baru dibuat."
+                : "Kebijakan pembaruan disimpan.";
         }
         catch (RemoteApiException ex)
         {
             ApplyRefreshPolicy(previousPolicy);
-            hostStatus.Text = $"Could not update refresh policy: {ex.Message}";
+            hostStatus.Text = $"Tidak dapat mengubah kebijakan kode: {ex.Message}";
         }
         catch (HttpRequestException ex)
         {
             ApplyRefreshPolicy(previousPolicy);
-            hostStatus.Text = $"Server unavailable: {ex.Message}";
+            hostStatus.Text = $"Server tidak tersedia: {ex.Message}";
         }
         catch (TaskCanceledException ex)
         {
             ApplyRefreshPolicy(previousPolicy);
-            hostStatus.Text = $"Timed out updating refresh policy: {ex.Message}";
+            hostStatus.Text = $"Waktu perubahan kebijakan habis: {ex.Message}";
         }
         finally
         {
@@ -584,19 +627,19 @@ internal sealed class MainForm : Form
             codeExpiresAtUnixMs = result.CodeExpiresAtUnixMs;
             verificationCodeValue.Text = verificationCode;
             copyCodeButton.Enabled = true;
-            hostStatus.Text = "Verification code refreshed.";
+            hostStatus.Text = "Kode verifikasi diperbarui.";
         }
         catch (RemoteApiException ex)
         {
-            hostStatus.Text = $"Could not refresh verification code: {ex.Message}";
+            hostStatus.Text = $"Tidak dapat memperbarui kode: {ex.Message}";
         }
         catch (HttpRequestException ex)
         {
-            hostStatus.Text = $"Server unavailable: {ex.Message}";
+            hostStatus.Text = $"Server tidak tersedia: {ex.Message}";
         }
         catch (TaskCanceledException ex)
         {
-            hostStatus.Text = $"Timed out refreshing verification code: {ex.Message}";
+            hostStatus.Text = $"Waktu pembaruan kode habis: {ex.Message}";
         }
         finally
         {
@@ -615,7 +658,7 @@ internal sealed class MainForm : Form
         }
         else if (!settings.HasVerificationCode)
         {
-            verificationCode = "";
+            verificationCode = string.Empty;
         }
 
         SetAllowSupportChecked(supportEnabled);
@@ -656,11 +699,11 @@ internal sealed class MainForm : Form
         try
         {
             Clipboard.SetText(verificationCode);
-            hostStatus.Text = "Verification code copied.";
+            hostStatus.Text = "Kode verifikasi disalin.";
         }
         catch (ExternalException ex)
         {
-            hostStatus.Text = $"Could not copy verification code: {ex.Message}";
+            hostStatus.Text = $"Tidak dapat menyalin kode: {ex.Message}";
         }
     }
 
@@ -684,7 +727,7 @@ internal sealed class MainForm : Form
         }
 
         connectButton.Enabled = false;
-        controllerStatus.Text = "Validating Device ID and verification code…";
+        controllerStatus.Text = "Memvalidasi Device ID dan kode…";
         try
         {
             var session = await api.RequestSupportSessionAsync(
@@ -692,21 +735,21 @@ internal sealed class MainForm : Form
                 partnerCode.Text,
                 controllerIdentity);
             requestedSessionId = session.Id;
-            controllerStatus.Text = "Code accepted. Connecting to the Host…";
+            controllerStatus.Text = "Kode diterima. Menghubungkan ke Host…";
         }
         catch (RemoteApiException ex)
         {
-            controllerStatus.Text = $"Connection failed: {ex.Message}";
+            controllerStatus.Text = $"Koneksi gagal: {ex.Message}";
             UpdateConnectButton();
         }
         catch (HttpRequestException ex)
         {
-            controllerStatus.Text = $"Server unavailable: {ex.Message}";
+            controllerStatus.Text = $"Server tidak tersedia: {ex.Message}";
             UpdateConnectButton();
         }
         catch (TaskCanceledException ex)
         {
-            controllerStatus.Text = $"Connection request timed out: {ex.Message}";
+            controllerStatus.Text = $"Permintaan koneksi melewati batas waktu: {ex.Message}";
             UpdateConnectButton();
         }
     }
@@ -748,15 +791,15 @@ internal sealed class MainForm : Form
         }
         catch (RemoteApiException ex)
         {
-            hostStatus.Text = $"Could not check active support sessions: {ex.Message}";
+            hostStatus.Text = $"Tidak dapat memeriksa sesi aktif: {ex.Message}";
         }
         catch (HttpRequestException ex)
         {
-            hostStatus.Text = $"Server unavailable: {ex.Message}";
+            hostStatus.Text = $"Server tidak tersedia: {ex.Message}";
         }
         catch (TaskCanceledException ex)
         {
-            hostStatus.Text = $"Timed out checking support sessions: {ex.Message}";
+            hostStatus.Text = $"Waktu pemeriksaan sesi habis: {ex.Message}";
         }
     }
 
@@ -777,8 +820,9 @@ internal sealed class MainForm : Form
         RemoteApiClient.ActiveSessionResponse session,
         CancellationTokenSource cancellation)
     {
+        var owner = FindForm();
         using var notice = new HostScreenShareForm(session.ControllerName, cancellation.Cancel);
-        notice.Show(this);
+        notice.Show(owner);
         try
         {
             if (api is null || hostIdentity is null)
@@ -795,7 +839,7 @@ internal sealed class MainForm : Form
             notice.AttachConnection(connection);
             using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
             var receiveTask = connection.ReceiveAsync(sessionCancellation.Token);
-            notice.SetStatus("Connected · press Stop to end the session.");
+            notice.SetStatus("Terhubung · tekan Hentikan untuk mengakhiri sesi.");
             try
             {
                 await ScreenFrameStreamer.StreamAsync(connection, notice, sessionCancellation.Token);
@@ -813,35 +857,35 @@ internal sealed class MainForm : Form
             }
             if (!cancellation.IsCancellationRequested)
             {
-                hostStatus.Text = "The partner disconnected. Remote Support remains enabled.";
+                hostStatus.Text = "Partner terputus. Remote Support tetap aktif.";
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            hostStatus.Text = "Screen sharing stopped.";
+            hostStatus.Text = "Berbagi layar dihentikan.";
         }
         catch (RemoteApiException ex)
         {
-            hostStatus.Text = $"Screen connection rejected: {ex.Message}";
+            hostStatus.Text = $"Koneksi layar ditolak: {ex.Message}";
         }
         catch (HttpRequestException ex)
         {
-            hostStatus.Text = $"Screen server unavailable: {ex.Message}";
+            hostStatus.Text = $"Server layar tidak tersedia: {ex.Message}";
         }
         catch (WebSocketException ex)
         {
             if (!cancellation.IsCancellationRequested)
             {
-                hostStatus.Text = $"Screen sharing disconnected: {ex.Message}";
+                hostStatus.Text = $"Berbagi layar terputus: {ex.Message}";
             }
         }
         catch (TaskCanceledException ex)
         {
-            hostStatus.Text = $"Screen connection timed out: {ex.Message}";
+            hostStatus.Text = $"Koneksi layar melewati batas waktu: {ex.Message}";
         }
         catch (InvalidOperationException ex)
         {
-            hostStatus.Text = $"Screen sharing failed: {ex.Message}";
+            hostStatus.Text = $"Berbagi layar gagal: {ex.Message}";
         }
         finally
         {
@@ -863,15 +907,15 @@ internal sealed class MainForm : Form
                 }
                 catch (RemoteApiException ex)
                 {
-                    hostStatus.Text = $"Could not end session cleanly: {ex.Message}";
+                    hostStatus.Text = $"Sesi tidak dapat diakhiri dengan bersih: {ex.Message}";
                 }
                 catch (HttpRequestException ex)
                 {
-                    hostStatus.Text = $"Server unavailable while ending session: {ex.Message}";
+                    hostStatus.Text = $"Server tidak tersedia saat mengakhiri sesi: {ex.Message}";
                 }
                 catch (TaskCanceledException ex)
                 {
-                    hostStatus.Text = $"Timed out ending session: {ex.Message}";
+                    hostStatus.Text = $"Waktu pengakhiran sesi habis: {ex.Message}";
                 }
             }
 
@@ -895,7 +939,7 @@ internal sealed class MainForm : Form
             {
                 var sessionId = requestedSessionId.Value;
                 requestedSessionId = null;
-                controllerStatus.Text = "Connected. The Host is sharing its screen.";
+                controllerStatus.Text = "Terhubung. Host sedang membagikan layarnya.";
                 connectButton.Enabled = false;
                 viewer = new ScreenViewerForm(api, controllerIdentity, sessionId);
                 viewer.FormClosed += async (_, _) =>
@@ -905,43 +949,43 @@ internal sealed class MainForm : Form
                     {
                         await EndControllerSessionAsync(sessionId);
                     }
-                    controllerStatus.Text = "Session ended. You can connect again.";
+                    controllerStatus.Text = "Sesi berakhir. Anda dapat terhubung lagi.";
                     UpdateConnectButton();
                 };
-                viewer.Show(this);
+                viewer.Show(FindForm());
             }
             else if (session.Status == "Ended")
             {
                 requestedSessionId = null;
-                controllerStatus.Text = "The Host ended the session.";
+                controllerStatus.Text = "Host mengakhiri sesi.";
                 UpdateConnectButton();
             }
             else if (session.Status == "Rejected")
             {
                 requestedSessionId = null;
-                controllerStatus.Text = "The Host rejected the session.";
+                controllerStatus.Text = "Host menolak sesi.";
                 UpdateConnectButton();
             }
             else if (session.ExpiresAt <= DateTimeOffset.UtcNow)
             {
                 requestedSessionId = null;
-                controllerStatus.Text = "The connection request expired.";
+                controllerStatus.Text = "Permintaan koneksi kedaluwarsa.";
                 UpdateConnectButton();
             }
         }
         catch (RemoteApiException ex)
         {
             requestedSessionId = null;
-            controllerStatus.Text = $"Could not check session: {ex.Message}";
+            controllerStatus.Text = $"Tidak dapat memeriksa sesi: {ex.Message}";
             UpdateConnectButton();
         }
         catch (HttpRequestException ex)
         {
-            controllerStatus.Text = $"Server unavailable: {ex.Message}";
+            controllerStatus.Text = $"Server tidak tersedia: {ex.Message}";
         }
         catch (TaskCanceledException ex)
         {
-            controllerStatus.Text = $"Timed out checking session: {ex.Message}";
+            controllerStatus.Text = $"Waktu pemeriksaan sesi habis: {ex.Message}";
         }
     }
 
@@ -962,15 +1006,15 @@ internal sealed class MainForm : Form
         }
         catch (RemoteApiException ex)
         {
-            controllerStatus.Text = $"Could not end session: {ex.Message}";
+            controllerStatus.Text = $"Sesi tidak dapat diakhiri: {ex.Message}";
         }
         catch (HttpRequestException ex)
         {
-            controllerStatus.Text = $"Server unavailable: {ex.Message}";
+            controllerStatus.Text = $"Server tidak tersedia saat mengakhiri sesi: {ex.Message}";
         }
         catch (TaskCanceledException ex)
         {
-            controllerStatus.Text = $"Timed out ending session: {ex.Message}";
+            controllerStatus.Text = $"Waktu pengakhiran sesi habis: {ex.Message}";
         }
     }
 
@@ -985,7 +1029,8 @@ internal sealed class MainForm : Form
         ApplySupportSettings(settings);
         if (settings.Enabled &&
             (!settings.HasVerificationCode ||
-             settings.CodeExpiresAtUnixMs is long expiry && expiry <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+             settings.CodeExpiresAtUnixMs is long expiry &&
+             expiry <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
         {
             await RefreshCodeAsync();
         }
@@ -1004,60 +1049,28 @@ internal sealed class MainForm : Form
         await RefreshCodeAsync();
     }
 
-    private async Task CloseSafelyAsync(FormClosingEventArgs e)
-    {
-        if (closing)
-        {
-            return;
-        }
-        if (api is null || hostDevice is null || hostIdentity is null || !supportEnabled)
-        {
-            closing = true;
-            StopActiveViews();
-            return;
-        }
-
-        e.Cancel = true;
-        Enabled = false;
-        StopActiveViews();
-        try
-        {
-            await api.SetSupportSettingsAsync(
-                hostDevice,
-                hostIdentity,
-                enabled: false,
-                refreshPolicy: refreshPolicyValue,
-                cancellationToken: CancellationToken.None);
-        }
-        catch (RemoteApiException ex)
-        {
-            MessageBox.Show(this, $"Could not disable Remote Support before closing:\n{ex.Message}",
-                "Remote Support", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        catch (HttpRequestException ex)
-        {
-            MessageBox.Show(this, $"Server unavailable while closing:\n{ex.Message}",
-                "Remote Support", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        catch (TaskCanceledException ex)
-        {
-            MessageBox.Show(this, $"Timed out disabling Remote Support:\n{ex.Message}",
-                "Remote Support", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        finally
-        {
-            closing = true;
-            api.Dispose();
-            api = null;
-            Close();
-        }
-    }
-
     private void StopActiveViews()
     {
         viewer?.Close();
+        viewer = null;
         activeShareCancellation?.Cancel();
         requestedSessionId = null;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            closing = true;
+            shutdownStarted = true;
+            sessionTimer.Stop();
+            sessionTimer.Dispose();
+            StopActiveViews();
+            api?.Dispose();
+            api = null;
+        }
+
+        base.Dispose(disposing);
     }
 
     private sealed record RefreshPolicyOption(string Value, string Label)

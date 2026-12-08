@@ -1,0 +1,12 @@
+Nexa Remote - Privacy notice / Kebijakan privasi
+
+Nexa Remote relays your screen, keyboard, and mouse only while you start and approve a remote session. Account data and device metadata are used to operate the service. Nexa Remote does not sell data or run background telemetry.
+
+Nexa Remote hanya meneruskan layar, keyboard, dan mouse selama Anda memulai dan menyetujui sesi remote. Data akun dan metadata perangkat digunakan untuk menjalankan layanan. Nexa Remote tidak menjual data dan tidak menjalankan telemetri latar belakang.
+
+Read the full policy / Baca kebijakan lengkap:
+https://nexa-remote.cslink.web.id/privacy.html
+https://nexa-remote.cslink.web.id/en/privacy.html
+
+You can stop sharing at any time with the Stop button. Ending a session stops screen and input relay.
+Anda dapat menghentikan berbagi kapan saja dengan tombol Stop. Mengakhiri sesi menghentikan relay layar dan input.

@@ -350,6 +350,13 @@ public sealed class RemoteApiClient : IDisposable
         using var response = await httpClient.GetAsync(
             $"api/sessions/trusted-active?fingerprint={fingerprint}",
             cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            // Older servers do not expose trusted-active sessions. Treat the feature as empty
+            // instead of surfacing a 404 on every two-second poll.
+            return [];
+        }
+
         await EnsureSuccessAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<List<ActiveSessionResponse>>(JsonOptions, cancellationToken)
             ?? [];

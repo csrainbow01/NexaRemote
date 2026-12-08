@@ -1,0 +1,82 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows app and installer
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build server
+        run: dotnet build .\server\NexaRemote.Server.csproj --configuration Release
+
+      - name: Build Windows app
+        run: dotnet build .\NexaRemote.Windows.slnx --configuration Release
+
+      - name: Publish Windows app
+        shell: pwsh
+        run: |
+          $build = (Get-Content .\windows-app\build-number.txt -Raw).Trim()
+          dotnet publish .\windows-app\NexaRemote.App.csproj `
+            --configuration Release `
+            --runtime win-x64 `
+            --self-contained true `
+            "-p:BuildNumber=$build" `
+            --output "$env:RUNNER_TEMP\publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Inno Setup 7
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup-7.1.1-x64.exe"
+          Invoke-WebRequest `
+            -Uri "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" `
+            -OutFile $setup
+          $process = Start-Process -FilePath $setup `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-" `
+            -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed with exit code $($process.ExitCode)." }
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $build = (Get-Content .\windows-app\build-number.txt -Raw).Trim()
+          $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc)) { throw "Inno Setup 7 compiler not found." }
+
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\installer" | Out-Null
+          & $iscc `
+            "/DMyAppVersion=1.0.0" `
+            "/DMyBuildNumber=$build" `
+            "/DPublishDir=$env:RUNNER_TEMP\publish" `
+            "/DOutputDir=$env:RUNNER_TEMP\installer" `
+            .\windows-app\NexaRemote.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installer = "$env:RUNNER_TEMP\installer\NexaRemoteSetup-build-$build.exe"
+          if (-not (Test-Path -LiteralPath $installer)) { throw "Installer was not produced." }
+          $ciInstaller = "$env:RUNNER_TEMP\installer\NexaRemoteSetup-ci-${{ github.run_number }}.exe"
+          Copy-Item -LiteralPath $installer -Destination $ciInstaller
+          Get-FileHash -LiteralPath $ciInstaller -Algorithm SHA256 | Format-List
+
+      - name: Upload unsigned CI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-remote-ci-${{ github.run_number }}
+          path: ${{ runner.temp }}\installer\NexaRemoteSetup-ci-*.exe
+          if-no-files-found: error

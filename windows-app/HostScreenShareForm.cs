@@ -1,3 +1,5 @@
+using NexaRemote.Windows.Shared;
+
 namespace NexaRemote.App;
 
 internal sealed class HostScreenShareForm : Form
@@ -21,12 +23,12 @@ internal sealed class HostScreenShareForm : Form
         ShowInTaskbar = true;
         ClientSize = new Size(520, 270);
         BackColor = Color.FromArgb(245, 247, 251);
-        Font = new Font("Segoe UI", 10);
+        Font = AppFonts.Create(10f);
 
         Controls.Add(new Label
         {
             AutoSize = true,
-            Font = new Font("Segoe UI Semibold", 12, FontStyle.Bold),
+            Font = AppFonts.CreateSemibold(12f),
             Location = new Point(20, 18),
             Text = "Berbagi layar sedang aktif",
         });
@@ -49,7 +51,7 @@ internal sealed class HostScreenShareForm : Form
         Controls.Add(new Label
         {
             AutoSize = true,
-            Font = new Font("Segoe UI Semibold", 10, FontStyle.Bold),
+            Font = AppFonts.CreateSemibold(10f),
             Location = new Point(20, 124),
             Text = "Kendali keyboard & mouse",
         });

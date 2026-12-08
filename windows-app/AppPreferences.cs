@@ -18,7 +18,7 @@ internal sealed class AppPreferences
 
     public string DownloadDirectory { get; set; } = GetDefaultDownloadDirectory();
 
-    public bool MinimizeToTray { get; set; }
+    public bool MinimizeToTray { get; set; } = true;
 
     public bool AutomaticUpdateChecks { get; set; } = true;
 

@@ -2,6 +2,8 @@
 
 <p align="center"><img src="site/nexa-remote/logo-lockup.svg" alt="Nexa Remote" width="480"></p>
 
+[![Windows build](https://github.com/csrainbow01/NexaRemote/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/csrainbow01/NexaRemote/actions/workflows/build.yml)
+
 Nexa Remote is a Windows-to-Windows prototype. One Windows app acts as both Host and Controller. Run a copy on each computer and sign both copies in to the same account.
 
 ## Open source, privacy, and code signing

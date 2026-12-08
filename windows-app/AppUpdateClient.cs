@@ -50,6 +50,7 @@ internal sealed class AppUpdateClient : IDisposable
 
     public async Task<string> DownloadInstallerAsync(
         AppUpdateManifest manifest,
+        IProgress<AppUpdateProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ValidateManifest(manifest);
@@ -73,9 +74,12 @@ internal sealed class AppUpdateClient : IDisposable
             updateDirectory,
             $"NexaRemoteSetup-build-{manifest.BuildNumber}.exe");
         var temporaryPath = Path.Combine(updateDirectory, $"{Guid.NewGuid():N}.download");
+        var expectedBytes = response.Content.Headers.ContentLength;
         var completed = false;
+        var lastReport = 0L;
         try
         {
+            progress?.Report(new AppUpdateProgress("download", 0, expectedBytes));
             await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var destination = new FileStream(
                 temporaryPath,
@@ -98,9 +102,17 @@ internal sealed class AppUpdateClient : IDisposable
 
                 hash.AppendData(buffer, 0, bytesRead);
                 await destination.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+
+                var now = Environment.TickCount64;
+                if (now - lastReport >= 120 || totalBytes == expectedBytes)
+                {
+                    lastReport = now;
+                    progress?.Report(new AppUpdateProgress("download", totalBytes, expectedBytes));
+                }
             }
 
             await destination.FlushAsync(cancellationToken);
+            progress?.Report(new AppUpdateProgress("verify", totalBytes, expectedBytes));
             var actualHash = Convert.ToHexString(hash.GetHashAndReset());
             if (!string.Equals(actualHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase))
             {
@@ -109,6 +121,7 @@ internal sealed class AppUpdateClient : IDisposable
 
             File.Move(temporaryPath, installerPath, overwrite: true);
             completed = true;
+            progress?.Report(new AppUpdateProgress("done", totalBytes, expectedBytes));
             return installerPath;
         }
         finally
@@ -203,3 +216,8 @@ internal sealed record AppUpdateManifest(
     string DownloadUrl,
     string Sha256,
     string ReleaseNotes);
+
+internal sealed record AppUpdateProgress(
+    string Stage,
+    long ReceivedBytes,
+    long? TotalBytes);

@@ -15,12 +15,12 @@ internal sealed class SessionApprovalDialog : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         ClientSize = new Size(480, 300);
-        Font = new Font("Segoe UI", 10);
+        Font = AppFonts.Create(10f);
 
         Controls.Add(new Label
         {
             AutoSize = false,
-            Font = new Font("Segoe UI Semibold", 12, FontStyle.Bold),
+            Font = AppFonts.CreateSemibold(12f),
             Location = new Point(24, 20),
             Size = new Size(430, 30),
             Text = $"{session.ControllerName} requests to view this screen",
