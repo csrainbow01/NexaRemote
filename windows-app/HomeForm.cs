@@ -1674,7 +1674,8 @@ internal sealed class HomeForm : Form
             return;
         }
 
-        devicePreviewStatus.Text = requestFullAccess.Checked
+        var wantsFullAccess = requestFullAccess.Checked;
+        devicePreviewStatus.Text = wantsFullAccess
             ? "Mengirim permintaan akses penuh. Host harus menyetujui izin koneksi."
             : "Mengirim permintaan. Host harus menyetujui izin koneksi.";
         viewModeButton.Enabled = false;
@@ -1684,11 +1685,11 @@ internal sealed class HomeForm : Form
             var session = await accountApi.RequestSessionAsync(
                 device.Id,
                 accountControllerIdentity,
-                requestFullAccess.Checked);
+                wantsFullAccess);
             requestedAccountSessionId = session.Id;
             devicePreviewStatus.Text = session.Status == "Approved"
                 ? "Perangkat ini dipercaya. Menghubungkan ke sesi tampilan…"
-                : requestFullAccess.Checked
+                : wantsFullAccess
                     ? "Menunggu persetujuan Host untuk akses penuh…"
                     : "Permintaan dikirim. Menunggu persetujuan di perangkat Host…";
         }
@@ -1708,6 +1709,7 @@ internal sealed class HomeForm : Form
         {
             viewModeButton.Enabled = IsRemoteHostDevice(device);
             requestFullAccess.Enabled = viewModeButton.Enabled;
+            requestFullAccess.Checked = false;
             UpdateDashboard();
         }
     }
