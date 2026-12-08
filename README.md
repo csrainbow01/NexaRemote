@@ -14,7 +14,7 @@ Nexa Remote is a Windows-to-Windows prototype. One Windows app acts as both Host
 - Privacy policy: [PRIVACY.md](./PRIVACY.md) · [live policy, ID](https://nexa-remote.cslink.web.id/privacy.html) · [live policy, EN](https://nexa-remote.cslink.web.id/en/privacy.html)
 - Code signing policy: [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md) · [live policy, ID](https://nexa-remote.cslink.web.id/code-signing-policy.html) · [live policy, EN](https://nexa-remote.cslink.web.id/en/code-signing-policy.html)
 
-The project is preparing a free code signing application to [SignPath Foundation](https://signpath.org/). Build 4 is still unsigned; after approval, future release installers will be signed with a certificate issued to SignPath Foundation and the published SHA-256 will be calculated from the final signed artifact.
+The project is preparing a free code signing application to [SignPath Foundation](https://signpath.org/). Build 5 is still unsigned; after approval, future release installers will be signed with a certificate issued to SignPath Foundation and the published SHA-256 will be calculated from the final signed artifact.
 
 ## Brand assets
 
@@ -24,7 +24,7 @@ The project is preparing a free code signing application to [SignPath Foundation
 - `windows-app/Assets/wizard-large.png` and `wizard-small.png` — Inno Setup wizard artwork.
 - `windows-app/Languages/Indonesian.isl` — Indonesian installer translations from the Inno Setup project; the setup wizard offers both English and Indonesian and follows the Windows UI language.
 
-The same mark drives the favicon, Open Graph image, application icon, tray icon, and installer icon. The published build 4 installer was packaged before this branding pass, so it still uses the previous icon; the new logo will appear in the next packaged build.
+The same mark drives the favicon, Open Graph image, application icon, tray icon, and installer icon. The published build 4 installer was packaged before this branding pass, so it still uses the previous icon; build 5 and later use the new logo.
 
 ## License
 

@@ -53,7 +53,7 @@
           </div>
 
           <h2>Status pengajuan</h2>
-          <p>Build publik terbaru adalah <strong>build 4</strong>. Build tersebut belum ditandatangani Authenticode, sehingga Windows dapat menampilkan peringatan publisher tidak dikenal. Proyek ini menyiapkan pengajuan ke SignPath Foundation. Setelah disetujui dan pipeline signing tersedia, rilis berikutnya akan ditandatangani dan publisher pada signature akan tertulis <strong>SignPath Foundation</strong>.</p>
+          <p>Build publik terbaru adalah <strong>build 5</strong>. Build tersebut belum ditandatangani Authenticode, sehingga Windows dapat menampilkan peringatan publisher tidak dikenal. Proyek ini menyiapkan pengajuan ke SignPath Foundation. Setelah disetujui dan pipeline signing tersedia, rilis berikutnya akan ditandatangani dan publisher pada signature akan tertulis <strong>SignPath Foundation</strong>.</p>
 
           <h2>Ruang lingkup signing</h2>
           <p>Hanya artefak berikut yang boleh diajukan untuk ditandatangani:</p>
@@ -109,8 +109,8 @@
 Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
           <p>Signature harus berstatus <code>Valid</code> dan menampilkan <strong>SignPath Foundation</strong> sebagai signer. Hash SHA-256 harus sama dengan nilai di <code>https://cslink.web.id/nexa-remote/latest.json</code> dan di halaman unduh ini. Jangan menjalankan installer yang hash-nya berbeda.</p>
           <div class="callout warning">
-            <strong>Build 4 masih unsigned.</strong>
-            <span>Untuk build 4, verifikasi SHA-256 tetap berguna untuk mendeteksi unduhan yang rusak atau diubah, tetapi belum membuktikan publisher secara kriptografis. Hanya build yang ditandatangani setelah integrasi SignPath yang memiliki jaminan Authenticode.</span>
+            <strong>Build 5 masih unsigned.</strong>
+            <span>Untuk build 5, verifikasi SHA-256 tetap berguna untuk mendeteksi unduhan yang rusak atau diubah, tetapi belum membuktikan publisher secara kriptografis. Hanya build yang ditandatangani setelah integrasi SignPath yang memiliki jaminan Authenticode.</span>
           </div>
 
           <h2>Keamanan akses dan MFA</h2>

@@ -53,7 +53,7 @@
           </div>
 
           <h2>Application status</h2>
-          <p>The latest public release is <strong>build 4</strong>. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project is preparing an application to SignPath Foundation. After approval and signing integration, future releases will be signed and the publisher in the signature will be <strong>SignPath Foundation</strong>.</p>
+          <p>The latest public release is <strong>build 5</strong>. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project is preparing an application to SignPath Foundation. After approval and signing integration, future releases will be signed and the publisher in the signature will be <strong>SignPath Foundation</strong>.</p>
 
           <h2>Signing scope</h2>
           <p>Only the following artifacts may be submitted for signing:</p>
@@ -109,8 +109,8 @@
 Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
           <p>The signature must be <code>Valid</code> and identify <strong>SignPath Foundation</strong> as the signer. The SHA-256 hash must match the value in <code>https://cslink.web.id/nexa-remote/latest.json</code> and on this download page. Do not run an installer whose hash differs.</p>
           <div class="callout warning">
-            <strong>Build 4 is still unsigned.</strong>
-            <span>For build 4, SHA-256 verification still detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee. Only builds signed after SignPath integration will carry the Authenticode guarantee.</span>
+            <strong>Build 5 is still unsigned.</strong>
+            <span>For build 5, SHA-256 verification still detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee. Only builds signed after SignPath integration will carry the Authenticode guarantee.</span>
           </div>
 
           <h2>Access security and MFA</h2>
