@@ -720,7 +720,9 @@ api.MapPost("/sessions", async (
     }
 
     var challenge = challenges.Consume(request.ChallengeId, userId);
-    var requestResource = $"{host.Id:N}|{controller.Fingerprint}";
+    var requestResource = request.FullAccess
+        ? $"{host.Id:N}|{controller.Fingerprint}|full:1"
+        : $"{host.Id:N}|{controller.Fingerprint}";
     if (challenge is null ||
         !DeviceProof.Verify(
             controller.PublicKey,
@@ -749,7 +751,8 @@ api.MapPost("/sessions", async (
         grant => grant.HostDeviceId == host.Id &&
             grant.ControllerDeviceId == controller.Id,
         cancellationToken);
-    if (trusted && await database.Sessions.AnyAsync(
+    var autoApprove = trusted && !request.FullAccess;
+    if (autoApprove && await database.Sessions.AnyAsync(
             session => session.HostDeviceId == host.Id &&
                 session.Status == SessionStatus.Approved &&
                 session.ExpiresAtUnixMs > nowUnixMs,
@@ -762,11 +765,12 @@ api.MapPost("/sessions", async (
     {
         HostDeviceId = host.Id,
         ControllerDeviceId = controller.Id,
-        Status = trusted ? SessionStatus.Approved : SessionStatus.Pending,
+        Status = autoApprove ? SessionStatus.Approved : SessionStatus.Pending,
         RequestedAtUnixMs = nowUnixMs,
         ExpiresAtUnixMs = now.AddMinutes(2).ToUnixTimeMilliseconds(),
-        DecidedAtUnixMs = trusted ? nowUnixMs : null,
-        TrustedAutoApproved = trusted,
+        DecidedAtUnixMs = autoApprove ? nowUnixMs : null,
+        TrustedAutoApproved = autoApprove,
+        ControllerRequestedFullAccess = request.FullAccess,
     };
     database.Sessions.Add(session);
     await database.SaveChangesAsync(cancellationToken);
@@ -921,7 +925,8 @@ api.MapGet("/sessions/pending", async (
             session.ControllerDevice.Name,
             session.ControllerDevice.Fingerprint,
             DateTimeOffset.FromUnixTimeMilliseconds(session.RequestedAtUnixMs),
-            DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs)))
+            DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs),
+            session.ControllerRequestedFullAccess))
         .ToListAsync(cancellationToken);
     return Results.Ok(pending);
 });

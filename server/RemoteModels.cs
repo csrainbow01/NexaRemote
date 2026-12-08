@@ -60,6 +60,8 @@ public sealed class RemoteSession
     public long? DecidedAtUnixMs { get; set; }
 
     public bool TrustedAutoApproved { get; set; }
+
+    public bool ControllerRequestedFullAccess { get; set; }
 }
 
 public sealed class TrustedControllerGrant
@@ -132,7 +134,8 @@ public sealed record CreateSessionRequest(
     Guid HostDeviceId,
     string ControllerFingerprint,
     Guid ChallengeId,
-    string Signature);
+    string Signature,
+    bool FullAccess = false);
 
 public sealed record DecideSessionRequest(
     bool Approved,
@@ -156,7 +159,8 @@ public sealed record PendingSessionResponse(
     string ControllerName,
     string ControllerFingerprint,
     DateTimeOffset RequestedAt,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    bool FullAccessRequested = false);
 
 public sealed record TrustedControllerResponse(
     string ControllerName,

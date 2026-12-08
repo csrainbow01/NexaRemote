@@ -74,6 +74,7 @@ internal sealed class HomeForm : Form
     private Label selectedDeviceMeta = null!;
     private Label devicePreviewStatus = null!;
     private FlatButton viewModeButton = null!;
+    private CheckBox requestFullAccess = null!;
     private FlatButton deviceSupportButton = null!;
 
     private Panel supportPage = null!;
@@ -830,11 +831,25 @@ internal sealed class HomeForm : Form
         actions.Controls.Add(viewModeButton);
         actions.Controls.Add(deviceSupportButton);
         detail.Controls.Add(actions);
+        requestFullAccess = new CheckBox
+        {
+            AutoSize = false,
+            Enabled = false,
+            Font = AppTheme.Font(8.6f),
+            ForeColor = AppTheme.Muted,
+            Location = new Point(20, 120),
+            Size = new Size(300, 36),
+            Text = "Minta akses penuh (kendali keyboard/mouse)",
+        };
+        detail.Controls.Add(requestFullAccess);
         detail.Resize += (_, _) =>
         {
+            var actionsTop = Math.Max(112, detail.ClientSize.Height - actions.Height - 16);
             actions.Location = new Point(
                 Math.Max(20, detail.ClientSize.Width - actions.Width - 20),
-                Math.Max(112, detail.ClientSize.Height - actions.Height - 16));
+                actionsTop);
+            requestFullAccess.Location = new Point(20, Math.Max(146, actionsTop - 42));
+            requestFullAccess.Width = Math.Max(180, detail.ClientSize.Width - 40);
             devicePreviewStatus.Width = Math.Max(180, detail.ClientSize.Width - 40);
         };
         grid.Controls.Add(detail, 0, 2);
@@ -1587,6 +1602,8 @@ internal sealed class HomeForm : Form
                 ? "Masuk ke akun agar perangkat lain dapat ditemukan."
                 : "Daftarkan akun yang sama di komputer lain untuk memulai sesi tampilan.";
             viewModeButton.Enabled = false;
+            requestFullAccess.Enabled = false;
+            requestFullAccess.Checked = false;
         }
 
         UpdateDevicesSummary();
@@ -1606,6 +1623,11 @@ internal sealed class HomeForm : Form
             $"{RoleFor(device)} · terakhir aktif {device.LastSeenAt.ToLocalTime():g}";
         var canView = IsRemoteHostDevice(device);
         viewModeButton.Enabled = canView && accountApi is not null;
+        requestFullAccess.Enabled = canView && accountApi is not null;
+        if (!requestFullAccess.Enabled)
+        {
+            requestFullAccess.Checked = false;
+        }
         devicePreviewStatus.Text = accountApi is null
             ? "Masuk ke akun untuk memulai sesi tampilan."
             : device.Id == accountHostDevice?.Id
@@ -1652,15 +1674,23 @@ internal sealed class HomeForm : Form
             return;
         }
 
-        devicePreviewStatus.Text = "Mengirim permintaan. Konfirmasi harus diberikan di perangkat Host.";
+        devicePreviewStatus.Text = requestFullAccess.Checked
+            ? "Mengirim permintaan akses penuh. Host harus menyetujui izin koneksi."
+            : "Mengirim permintaan. Host harus menyetujui izin koneksi.";
         viewModeButton.Enabled = false;
+        requestFullAccess.Enabled = false;
         try
         {
-            var session = await accountApi.RequestSessionAsync(device.Id, accountControllerIdentity);
+            var session = await accountApi.RequestSessionAsync(
+                device.Id,
+                accountControllerIdentity,
+                requestFullAccess.Checked);
             requestedAccountSessionId = session.Id;
             devicePreviewStatus.Text = session.Status == "Approved"
                 ? "Perangkat ini dipercaya. Menghubungkan ke sesi tampilan…"
-                : "Permintaan dikirim. Menunggu persetujuan di perangkat Host…";
+                : requestFullAccess.Checked
+                    ? "Menunggu persetujuan Host untuk akses penuh…"
+                    : "Permintaan dikirim. Menunggu persetujuan di perangkat Host…";
         }
         catch (RemoteApiException ex)
         {
@@ -1677,6 +1707,7 @@ internal sealed class HomeForm : Form
         finally
         {
             viewModeButton.Enabled = IsRemoteHostDevice(device);
+            requestFullAccess.Enabled = viewModeButton.Enabled;
             UpdateDashboard();
         }
     }
@@ -1720,20 +1751,38 @@ internal sealed class HomeForm : Form
 
                 try
                 {
-                    using var approval = new SessionApprovalDialog(pending);
-                    var decision = Visible
-                        ? approval.ShowDialog(this)
-                        : approval.ShowDialog();
+                    DialogResult decision;
+                    bool trustController;
+                    bool fullAccess;
+                    using (var approval = new SessionApprovalDialog(pending))
+                    {
+                        if (Visible)
+                        {
+                            decision = approval.ShowDialog(this);
+                        }
+                        else
+                        {
+                            approval.StartPosition = FormStartPosition.CenterScreen;
+                            approval.ShowInTaskbar = true;
+                            approval.TopMost = true;
+                            decision = approval.ShowDialog();
+                        }
+
+                        trustController = approval.TrustController;
+                        fullAccess = approval.GrantFullAccess;
+                    }
+
                     var approved = decision == DialogResult.Yes;
+                    var grantFullAccess = approved && fullAccess;
                     var result = await accountApi.DecideSessionAsync(
                         pending.Id,
                         accountHostIdentity.Fingerprint,
                         DeviceKeyRole.Host,
                         approved,
-                        trustController: approved && approval.TrustController);
+                        trustController: approved && trustController);
                     if (result.Status == "Approved")
                     {
-                        StartAccountHostShare(pending.Id, pending.ControllerName);
+                        StartAccountHostShare(pending.Id, pending.ControllerName, grantFullAccess);
                     }
                 }
                 catch (RemoteApiException ex)
@@ -1883,7 +1932,7 @@ internal sealed class HomeForm : Form
         }
     }
 
-    private void StartAccountHostShare(Guid sessionId, string controllerName)
+    private void StartAccountHostShare(Guid sessionId, string controllerName, bool grantFullAccess = false)
     {
         if (accountHostIdentity is null || accountShareCancellations.ContainsKey(sessionId))
         {
@@ -1892,13 +1941,18 @@ internal sealed class HomeForm : Form
 
         var cancellation = new CancellationTokenSource();
         accountShareCancellations.Add(sessionId, cancellation);
-        accountShareTasks.Add(sessionId, RunAccountHostShareAsync(sessionId, controllerName, cancellation));
+        accountShareTasks.Add(sessionId, RunAccountHostShareAsync(
+            sessionId,
+            controllerName,
+            grantFullAccess,
+            cancellation));
         UpdateDashboard();
     }
 
     private async Task RunAccountHostShareAsync(
         Guid sessionId,
         string controllerName,
+        bool grantFullAccess,
         CancellationTokenSource cancellation)
     {
         using var notice = new HostScreenShareForm(controllerName, cancellation.Cancel);
@@ -1921,7 +1975,21 @@ internal sealed class HomeForm : Form
             notice.AttachConnection(connection);
             using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
             var receiveTask = connection.ReceiveAsync(sessionCancellation.Token);
-            notice.SetStatus("Terhubung · tutup jendela ini untuk menghentikan sesi.");
+            notice.SetStatus(grantFullAccess
+                ? "Terhubung. Meminta akses penuh untuk sesi ini..."
+                : "Terhubung. Tutup jendela ini untuk menghentikan sesi.");
+            if (grantFullAccess)
+            {
+                try
+                {
+                    await connection.RequestControlAsync(true, sessionCancellation.Token);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or WebSocketException)
+                {
+                    notice.SetStatus($"Terhubung, tetapi akses penuh gagal diminta: {ex.Message}");
+                }
+            }
+
             try
             {
                 await ScreenFrameStreamer.StreamAsync(connection, notice, sessionCancellation.Token);

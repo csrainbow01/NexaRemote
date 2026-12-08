@@ -58,9 +58,10 @@ internal sealed class HostShareConnection : IDisposable
             sendGate.Release();
         }
 
+        SetControlState(enabled);
         StatusMessage?.Invoke(enabled
-            ? "Permintaan kendali dikirim. Menunggu konfirmasi server…"
-            : "Permintaan pencabutan kendali dikirim…");
+            ? "Kendali aktif untuk sesi ini. Tekan \"Cabut kendali\" untuk menghentikannya."
+            : "Kendali dicabut. Controller kembali hanya dapat melihat layar.");
     }
 
     public async Task ReceiveAsync(CancellationToken cancellationToken)

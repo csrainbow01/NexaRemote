@@ -103,7 +103,7 @@ internal sealed class ScreenViewerForm : Form
             ForeColor = AppTheme.Muted,
             Location = new Point(18, 39),
             Size = new Size(600, 22),
-            Text = "Kendali nonaktif · minta Host menekan \"Izinkan kendali\".",
+            Text = "Kendali nonaktif · Host dapat mengizinkan kendali dari jendela berbagi layar.",
         };
         header.Controls.Add(controlStatus);
         resolutionStatus = new Label

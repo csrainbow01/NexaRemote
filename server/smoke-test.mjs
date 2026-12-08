@@ -439,6 +439,65 @@ async function run() {
     throw new Error("The Host could not discover an auto-approved trusted session.");
   }
 
+  const fullAccessBadChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  await request("/api/sessions", "POST", {
+    hostDeviceId: hostId,
+    controllerFingerprint,
+    fullAccess: true,
+    challengeId: fullAccessBadChallenge.id,
+    signature: signProof(
+      controller.identity,
+      "session-request",
+      fullAccessBadChallenge,
+      trustRequestResource,
+    ),
+  }, login.accessToken, 401);
+
+  const fullAccessChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  const fullAccessRequest = await request("/api/sessions", "POST", {
+    hostDeviceId: hostId,
+    controllerFingerprint,
+    fullAccess: true,
+    challengeId: fullAccessChallenge.id,
+    signature: signProof(
+      controller.identity,
+      "session-request",
+      fullAccessChallenge,
+      `${trustRequestResource}|full:1`,
+    ),
+  }, login.accessToken, 202);
+  if (fullAccessRequest.status !== "Pending") {
+    throw new Error("A trusted Controller full-access request skipped Host approval.");
+  }
+  const fullAccessPending = await request(
+    `/api/sessions/pending?fingerprint=${hostFingerprint}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  const fullAccessEntry = fullAccessPending.find((entry) => entry.id === fullAccessRequest.id);
+  if (!fullAccessEntry || fullAccessEntry.fullAccessRequested !== true) {
+    throw new Error("The Host pending list did not expose the full-access request.");
+  }
+  const fullAccessCancelChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  const fullAccessCancelResource =
+    `${fullAccessRequest.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
+  await request(
+    `/api/sessions/${fullAccessRequest.id}/end?fingerprint=${controllerFingerprint}`,
+    "POST",
+    {
+      role: "controller",
+      challengeId: fullAccessCancelChallenge.id,
+      signature: signProof(
+        controller.identity,
+        "session-end",
+        fullAccessCancelChallenge,
+        fullAccessCancelResource,
+      ),
+    },
+    login.accessToken,
+  );
+
   const revokeChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
   const revokeResource = `${hostFingerprint}|${controllerFingerprint}`;
   await request(
@@ -812,7 +871,7 @@ async function run() {
   }
 
   await testGuestSupport();
-  console.log("PASS: email account flow, guest login-free support, Google OAuth configuration status, signed device enrollment, trusted-controller approval/revocation, code authorization, screen-frame relay, Host-granted input control, session end, and code invalidation/refresh.");
+  console.log("PASS: email account flow, guest login-free support, Google OAuth configuration status, signed device enrollment, trusted-controller approval/revocation, full-access Host approval request, code authorization, screen-frame relay, Host-granted input control, session end, and code invalidation/refresh.");
 }
 
 run().catch((error) => {

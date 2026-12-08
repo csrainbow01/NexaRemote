@@ -77,6 +77,13 @@ public sealed class RemoteApiClient : IDisposable
                 new LoginRequest(email, password),
                 JsonOptions,
                 cancellationToken);
+            if (registration.StatusCode == HttpStatusCode.NotFound)
+            {
+                throw new RemoteApiException(
+                    "Pendaftaran akun baru sudah ditutup. Gunakan \"Masuk dengan Email\" dengan akun yang sudah ada, atau masuk dengan Google.",
+                    registration.StatusCode);
+            }
+
             await EnsureSuccessAsync(registration, cancellationToken);
         }
 
@@ -103,6 +110,13 @@ public sealed class RemoteApiClient : IDisposable
         using var request = new HttpRequestMessage(HttpMethod.Post, "auth/google");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", idToken);
         using var response = await httpClient.SendAsync(request, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new RemoteApiException(
+                "Akun Google ini belum terdaftar dan pendaftaran akun baru sudah ditutup. Gunakan akun Google yang sudah terhubung.",
+                response.StatusCode);
+        }
+
         await EnsureSuccessAsync(response, cancellationToken);
         var result = await response.Content.ReadFromJsonAsync<GoogleLoginResponse>(JsonOptions, cancellationToken)
             ?? throw new RemoteApiException("Server tidak mengembalikan status login Google.");
@@ -233,11 +247,14 @@ public sealed class RemoteApiClient : IDisposable
     public async Task<SessionResponse> RequestSessionAsync(
         Guid hostDeviceId,
         DeviceIdentity identity,
+        bool requestFullAccess = false,
         CancellationToken cancellationToken = default)
     {
         var controllerFingerprint = identity.Fingerprint.Replace(":", "", StringComparison.Ordinal);
         var challenge = await GetChallengeAsync(cancellationToken);
-        var resource = $"{hostDeviceId:N}|{controllerFingerprint}";
+        var resource = requestFullAccess
+            ? $"{hostDeviceId:N}|{controllerFingerprint}|full:1"
+            : $"{hostDeviceId:N}|{controllerFingerprint}";
         var signature = DeviceIdentity.SignProof(
             DeviceKeyRole.Controller,
             "session-request",
@@ -249,7 +266,8 @@ public sealed class RemoteApiClient : IDisposable
                 hostDeviceId,
                 controllerFingerprint,
                 challenge.Id,
-                Convert.ToBase64String(signature)),
+                Convert.ToBase64String(signature),
+                requestFullAccess),
             JsonOptions,
             cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
@@ -603,7 +621,8 @@ public sealed class RemoteApiClient : IDisposable
         Guid HostDeviceId,
         string ControllerFingerprint,
         Guid ChallengeId,
-        string Signature);
+        string Signature,
+        bool FullAccess);
 
     private sealed record UpdateSupportSettingsRequest(
         bool Enabled,
@@ -686,7 +705,8 @@ public sealed class RemoteApiClient : IDisposable
         string ControllerName,
         string ControllerFingerprint,
         DateTimeOffset RequestedAt,
-        DateTimeOffset ExpiresAt)
+        DateTimeOffset ExpiresAt,
+        bool FullAccessRequested = false)
     {
         public override string ToString() =>
             $"{ControllerName} · {ControllerFingerprint[..Math.Min(11, ControllerFingerprint.Length)]} · menunggu persetujuan";
