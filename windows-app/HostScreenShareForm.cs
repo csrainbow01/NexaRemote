@@ -8,17 +8,27 @@ internal sealed class HostScreenShareForm : Form
     private readonly Label controlStatus;
     private readonly Button controlButton;
     private readonly Action stop;
+    private readonly Func<CancellationToken, Task>? trustController;
+    private readonly Button? trustButton;
+    private readonly Label? trustNote;
     private HostShareConnection? connection;
     private bool controlEnabled;
     private bool controlRequestPending;
+    private bool trustRequestPending;
+    private bool trustSaved;
     private NotifyIcon? controlTrayIcon;
     private ContextMenuStrip? controlTrayMenu;
+    private ToolStripMenuItem? trustTrayItem;
     private Form? minimizedOwner;
     private FormWindowState ownerStateBeforeControl;
 
-    public HostScreenShareForm(string controllerName, Action stop)
+    public HostScreenShareForm(
+        string controllerName,
+        Action stop,
+        Func<CancellationToken, Task>? trustController = null)
     {
         this.stop = stop;
+        this.trustController = trustController;
         Text = "Nexa Remote - Berbagi Layar";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -77,6 +87,29 @@ internal sealed class HostScreenShareForm : Form
         };
         controlButton.Click += async (_, _) => await ToggleControlAsync();
         Controls.Add(controlButton);
+        if (trustController is not null)
+        {
+            trustButton = new Button
+            {
+                Location = new Point(360, 196),
+                Size = new Size(140, 34),
+                Text = "Percayai Controller",
+            };
+            trustButton.Click += async (_, _) => await TrustControllerAsync();
+            Controls.Add(trustButton);
+            trustNote = new Label
+            {
+                AutoEllipsis = true,
+                AutoSize = false,
+                ForeColor = Color.FromArgb(22, 101, 52),
+                Location = new Point(360, 232),
+                Size = new Size(140, 14),
+                Text = string.Empty,
+                TextAlign = ContentAlignment.MiddleLeft,
+            };
+            Controls.Add(trustNote);
+        }
+
         Controls.Add(new Label
         {
             AutoSize = false,
@@ -161,6 +194,74 @@ internal sealed class HostScreenShareForm : Form
         finally
         {
             controlRequestPending = false;
+        }
+    }
+
+    private async Task TrustControllerAsync()
+    {
+        if (trustController is null || trustButton is null ||
+            trustRequestPending || trustSaved)
+        {
+            return;
+        }
+
+        trustRequestPending = true;
+        trustButton.Enabled = false;
+        trustButton.Text = "Menyimpan…";
+        if (trustNote is not null)
+        {
+            trustNote.Text = string.Empty;
+        }
+
+        var succeeded = false;
+        try
+        {
+            await trustController(CancellationToken.None);
+            succeeded = true;
+        }
+        catch (Exception ex) when (
+            ex is RemoteApiException or HttpRequestException or TaskCanceledException or
+                OperationCanceledException or InvalidOperationException)
+        {
+            MessageBox.Show(
+                Visible ? this : null,
+                $"Tidak dapat mempercayai Controller: {ex.Message}" +
+                "\n\nCoba lagi, atau periksa koneksi server.",
+                "Percayai Controller",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            trustRequestPending = false;
+            if (succeeded)
+            {
+                trustSaved = true;
+                trustButton.Text = "Controller terpercaya";
+                trustButton.Enabled = false;
+                if (trustNote is not null)
+                {
+                    trustNote.Text = "Tersimpan di Kontrol Terpercaya.";
+                }
+                if (trustTrayItem is not null)
+                {
+                    trustTrayItem.Text = "Controller terpercaya";
+                    trustTrayItem.Enabled = false;
+                }
+                if (controlTrayIcon is { Visible: true })
+                {
+                    controlTrayIcon.ShowBalloonTip(
+                        4000,
+                        "Controller terpercaya",
+                        "Controller ini sekarang dapat menyetujui sesi tampilan berikutnya secara otomatis.",
+                        ToolTipIcon.Info);
+                }
+            }
+            else
+            {
+                trustButton.Text = "Percayai Controller";
+                trustButton.Enabled = true;
+            }
         }
     }
 
@@ -273,6 +374,17 @@ internal sealed class HostScreenShareForm : Form
                 RestoreFromControlHide());
             controlTrayMenu.Items.Add("Cabut kendali", null, async (_, _) =>
                 await RevokeControlFromTrayAsync());
+            if (trustController is not null)
+            {
+                trustTrayItem = new ToolStripMenuItem(
+                    trustSaved ? "Controller terpercaya" : "Percayai Controller",
+                    null,
+                    async (_, _) => await TrustControllerAsync())
+                {
+                    Enabled = !trustSaved,
+                };
+                controlTrayMenu.Items.Add(trustTrayItem);
+            }
             controlTrayMenu.Items.Add(new ToolStripSeparator());
             controlTrayMenu.Items.Add("Hentikan sesi", null, (_, _) => Close());
 

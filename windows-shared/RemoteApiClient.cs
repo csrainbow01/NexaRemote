@@ -472,6 +472,30 @@ public sealed class RemoteApiClient : IDisposable
             ?? throw new RemoteApiException("Server tidak mengembalikan keputusan sesi.");
     }
 
+    public async Task<TrustedControllerResponse> TrustControllerAsync(
+        Guid sessionId,
+        string hostFingerprint,
+        DeviceIdentity hostIdentity,
+        CancellationToken cancellationToken = default)
+    {
+        var fingerprint = hostFingerprint.Replace(":", "", StringComparison.Ordinal);
+        var challenge = await GetChallengeAsync(cancellationToken);
+        var resource = $"{sessionId:N}|trust|{fingerprint}";
+        var signature = DeviceIdentity.SignProof(
+            DeviceKeyRole.Host,
+            "session-trust",
+            resource,
+            Convert.FromBase64String(challenge.Value));
+        using var response = await httpClient.PostAsJsonAsync(
+            $"api/sessions/{sessionId:D}/trust?fingerprint={Uri.EscapeDataString(fingerprint)}",
+            new TrustSessionRequest(challenge.Id, Convert.ToBase64String(signature)),
+            JsonOptions,
+            cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<TrustedControllerResponse>(JsonOptions, cancellationToken)
+            ?? throw new RemoteApiException("Server tidak mengembalikan Controller terpercaya.");
+    }
+
     public async Task<SessionResponse> GetSessionAsync(
         Guid sessionId,
         CancellationToken cancellationToken = default)
@@ -685,6 +709,10 @@ public sealed class RemoteApiClient : IDisposable
         Guid ChallengeId,
         string Signature,
         bool TrustController);
+
+    private sealed record TrustSessionRequest(
+        Guid ChallengeId,
+        string Signature);
 
     private sealed record RevokeTrustedControllerRequest(
         string ControllerFingerprint,

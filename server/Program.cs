@@ -1204,6 +1204,88 @@ api.MapPost("/sessions/{sessionId:guid}/decision", async (
         DateTimeOffset.FromUnixTimeMilliseconds(session.ExpiresAtUnixMs)));
 });
 
+api.MapPost("/sessions/{sessionId:guid}/trust", async (
+    Guid sessionId,
+    string fingerprint,
+    TrustSessionRequest request,
+    HttpContext context,
+    RemoteDbContext database,
+    DeviceProofChallengeStore challenges,
+    CancellationToken cancellationToken) =>
+{
+    var userId = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var hostFingerprint = fingerprint.Replace(":", "", StringComparison.Ordinal).ToUpperInvariant();
+    var session = await database.Sessions
+        .Include(entry => entry.HostDevice)
+        .Include(entry => entry.ControllerDevice)
+        .FirstOrDefaultAsync(entry =>
+            entry.Id == sessionId &&
+            entry.HostDevice.UserId == userId &&
+            entry.ControllerDevice.UserId == userId &&
+            entry.HostDevice.Fingerprint == hostFingerprint,
+            cancellationToken);
+    if (session is null)
+    {
+        return Results.NotFound();
+    }
+
+    var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    if (session.Status != SessionStatus.Approved ||
+        session.ExpiresAtUnixMs <= nowUnixMs)
+    {
+        return Results.Conflict(new { message = "Sesi tidak aktif sehingga Controller tidak dapat dipercaya." });
+    }
+
+    byte[] signature;
+    try
+    {
+        signature = Convert.FromBase64String(request.Signature);
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "Tanda tangan izin tidak valid." });
+    }
+
+    var challenge = challenges.Consume(request.ChallengeId, userId);
+    var resource = $"{session.Id:N}|trust|{hostFingerprint}";
+    if (challenge is null ||
+        !DeviceProof.Verify(
+            session.HostDevice.PublicKey,
+            challenge,
+            "session-trust",
+            resource,
+            signature))
+    {
+        return Results.Unauthorized();
+    }
+
+    var grant = await database.TrustedControllerGrants.FirstOrDefaultAsync(
+        entry => entry.HostDeviceId == session.HostDeviceId &&
+            entry.ControllerDeviceId == session.ControllerDeviceId,
+        cancellationToken);
+    if (grant is null)
+    {
+        grant = new TrustedControllerGrant
+        {
+            HostDeviceId = session.HostDeviceId,
+            ControllerDeviceId = session.ControllerDeviceId,
+            GrantedAtUnixMs = nowUnixMs,
+        };
+        database.TrustedControllerGrants.Add(grant);
+        await database.SaveChangesAsync(cancellationToken);
+    }
+
+    return Results.Ok(new TrustedControllerResponse(
+        session.ControllerDevice.Name,
+        session.ControllerDevice.Fingerprint,
+        grant.GrantedAtUnixMs));
+});
+
 api.MapGet("/sessions/{sessionId:guid}", async (
     Guid sessionId,
     HttpContext context,

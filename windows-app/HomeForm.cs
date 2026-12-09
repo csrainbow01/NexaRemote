@@ -2140,15 +2140,24 @@ internal sealed class HomeForm : Form
         bool grantFullAccess,
         CancellationTokenSource cancellation)
     {
-        using var notice = new HostScreenShareForm(controllerName, cancellation.Cancel);
+        if (accountApi is null || accountHostIdentity is null)
+        {
+            return;
+        }
+
+        var api = accountApi;
+        var identity = accountHostIdentity;
+        using var notice = new HostScreenShareForm(
+            controllerName,
+            cancellation.Cancel,
+            async token => await api.TrustControllerAsync(
+                sessionId,
+                identity.Fingerprint,
+                identity,
+                token));
         hostNotices.Add(notice);
         try
         {
-            if (accountApi is null || accountHostIdentity is null)
-            {
-                return;
-            }
-
             notice.Show(this);
             notice.Activate();
             var socket = await accountApi.ConnectScreenAsync(

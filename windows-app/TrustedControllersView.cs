@@ -87,7 +87,7 @@ internal sealed class TrustedControllersView : UserControl
             BackColor = AppTheme.Surface,
             Font = AppTheme.Font(9.5f),
             ForeColor = AppTheme.Muted,
-            Text = "Belum ada Controller terpercaya.\nIzin akan muncul di sini setelah Anda menyetujui permintaan dengan opsi \"Percayai Controller\".",
+            Text = "Belum ada Controller terpercaya.\nIzin akan muncul di sini setelah Anda mencentang \"Percayai Controller\" saat menyetujui sesi akun, atau menekan tombol \"Percayai Controller\" di jendela berbagi.",
             TextAlign = ContentAlignment.MiddleCenter,
             Visible = false,
         };

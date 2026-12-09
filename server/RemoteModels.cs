@@ -143,6 +143,10 @@ public sealed record DecideSessionRequest(
     string Signature,
     bool TrustController = false);
 
+public sealed record TrustSessionRequest(
+    Guid ChallengeId,
+    string Signature);
+
 public sealed record RevokeTrustedControllerRequest(
     string ControllerFingerprint,
     Guid ChallengeId,

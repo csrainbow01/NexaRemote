@@ -564,6 +564,66 @@ async function run() {
   if (postRevocationRequest.status !== "Pending") {
     throw new Error("A revoked Controller still received automatic session approval.");
   }
+  const windowTrustApproveChallenge = await request(
+    "/api/challenges",
+    "POST",
+    undefined,
+    login.accessToken,
+  );
+  const windowTrustApproveResource =
+    `${postRevocationRequest.id.replaceAll("-", "")}|approve|${hostFingerprint}`;
+  const windowTrustApproved = await request(
+    `/api/sessions/${postRevocationRequest.id}/decision?fingerprint=${hostFingerprint}`,
+    "POST",
+    {
+      approved: true,
+      challengeId: windowTrustApproveChallenge.id,
+      signature: signProof(
+        host.identity,
+        "session-decision",
+        windowTrustApproveChallenge,
+        windowTrustApproveResource,
+      ),
+    },
+    login.accessToken,
+  );
+  if (windowTrustApproved.status !== "Approved") {
+    throw new Error("The Host could not approve the session used for window trust.");
+  }
+  const windowTrustChallenge = await request(
+    "/api/challenges",
+    "POST",
+    undefined,
+    login.accessToken,
+  );
+  const windowTrustResource =
+    `${postRevocationRequest.id.replaceAll("-", "")}|trust|${hostFingerprint}`;
+  const windowTrustedController = await request(
+    `/api/sessions/${postRevocationRequest.id}/trust?fingerprint=${hostFingerprint}`,
+    "POST",
+    {
+      challengeId: windowTrustChallenge.id,
+      signature: signProof(
+        host.identity,
+        "session-trust",
+        windowTrustChallenge,
+        windowTrustResource,
+      ),
+    },
+    login.accessToken,
+  );
+  if (windowTrustedController.controllerFingerprint !== controllerFingerprint) {
+    throw new Error("Window trust returned the wrong Controller.");
+  }
+  const windowTrustList = await request(
+    trustedControllerPath,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  if (!windowTrustList.some((entry) => entry.controllerFingerprint === controllerFingerprint)) {
+    throw new Error("Trusting a Controller from an active session was not persisted.");
+  }
   const postRevocationCancelChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
   const postRevocationCancelResource =
     `${postRevocationRequest.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
@@ -581,6 +641,28 @@ async function run() {
       ),
     },
     login.accessToken,
+  );
+  const windowTrustRevokeChallenge = await request(
+    "/api/challenges",
+    "POST",
+    undefined,
+    login.accessToken,
+  );
+  await request(
+    `/api/trusted-controllers/revoke?fingerprint=${hostFingerprint}`,
+    "POST",
+    {
+      controllerFingerprint,
+      challengeId: windowTrustRevokeChallenge.id,
+      signature: signProof(
+        host.identity,
+        "trusted-controller-revoke",
+        windowTrustRevokeChallenge,
+        revokeResource,
+      ),
+    },
+    login.accessToken,
+    204,
   );
 
   const supportChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
