@@ -26,6 +26,10 @@ var allowInitialRegistration = builder.Environment.IsDevelopment() ||
         builder.Configuration["NEXA_REMOTE_ALLOW_REGISTRATION"],
         "true",
         StringComparison.OrdinalIgnoreCase);
+var allowGoogleRegistration = !string.Equals(
+    builder.Configuration["NEXA_REMOTE_ALLOW_GOOGLE_REGISTRATION"],
+    "false",
+    StringComparison.OrdinalIgnoreCase);
 var initialRegistrationGate = new SemaphoreSlim(1, 1);
 var dataDirectory = Environment.GetEnvironmentVariable("NEXA_REMOTE_DATA_DIRECTORY")
     ?? Path.Combine(
@@ -305,10 +309,7 @@ auth.MapPost("/google", async (
             user = await userManager.FindByEmailAsync(email);
             if (user is null)
             {
-                if (!allowInitialRegistration ||
-                    await userManager.Users.AnyAsync(
-                        existing => existing.Id != GuestSupportOwner.UserId,
-                        cancellationToken))
+                if (!allowGoogleRegistration)
                 {
                     return Results.NotFound();
                 }
@@ -1417,3 +1418,5 @@ static bool IsValidGoogleCodeVerifier(string? verifier) =>
     verifier is { Length: >= 43 and <= 128 } &&
     verifier.All(character =>
         char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '~');
+
+public partial class Program { }
