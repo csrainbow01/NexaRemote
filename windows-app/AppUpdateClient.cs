@@ -77,41 +77,52 @@ internal sealed class AppUpdateClient : IDisposable
         var expectedBytes = response.Content.Headers.ContentLength;
         var completed = false;
         var lastReport = 0L;
+        long totalBytes = 0;
         try
         {
             progress?.Report(new AppUpdateProgress("download", 0, expectedBytes));
-            await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var destination = new FileStream(
-                temporaryPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: 64 * 1024,
-                useAsync: true);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var buffer = new byte[64 * 1024];
-            long totalBytes = 0;
-            int bytesRead;
-            while ((bytesRead = await source.ReadAsync(buffer, cancellationToken)) > 0)
+            await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
             {
-                totalBytes += bytesRead;
-                if (totalBytes > MaximumInstallerBytes)
+                await using (var destination = new FileStream(
+                    temporaryPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None,
+                    bufferSize: 64 * 1024,
+                    useAsync: true))
                 {
-                    throw new InvalidDataException("The update installer exceeds the maximum allowed size.");
-                }
+                    var buffer = new byte[64 * 1024];
+                    int bytesRead;
+                    while ((bytesRead = await source.ReadAsync(buffer, cancellationToken)) > 0)
+                    {
+                        totalBytes += bytesRead;
+                        if (totalBytes > MaximumInstallerBytes)
+                        {
+                            throw new InvalidDataException("The update installer exceeds the maximum allowed size.");
+                        }
 
-                hash.AppendData(buffer, 0, bytesRead);
-                await destination.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                        hash.AppendData(buffer, 0, bytesRead);
+                        await destination.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
 
-                var now = Environment.TickCount64;
-                if (now - lastReport >= 120 || totalBytes == expectedBytes)
-                {
-                    lastReport = now;
-                    progress?.Report(new AppUpdateProgress("download", totalBytes, expectedBytes));
+                        var now = Environment.TickCount64;
+                        if (now - lastReport >= 120 || totalBytes == expectedBytes)
+                        {
+                            lastReport = now;
+                            progress?.Report(new AppUpdateProgress("download", totalBytes, expectedBytes));
+                        }
+                    }
+
+                    await destination.FlushAsync(cancellationToken);
                 }
             }
 
-            await destination.FlushAsync(cancellationToken);
+            if (expectedBytes is long expected && totalBytes != expected)
+            {
+                throw new InvalidDataException(
+                    $"The update installer download was incomplete ({totalBytes} of {expected} bytes).");
+            }
+
             progress?.Report(new AppUpdateProgress("verify", totalBytes, expectedBytes));
             var actualHash = Convert.ToHexString(hash.GetHashAndReset());
             if (!string.Equals(actualHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase))

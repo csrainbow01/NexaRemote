@@ -38,6 +38,7 @@ internal sealed class HomeForm : Form
     private bool shutdownStarted;
     private bool updateCheckRunning;
     private bool updateCancelled;
+    private bool updateProgressLocked;
     private bool balloonShown;
     private AppPage currentPage = AppPage.Dashboard;
 
@@ -2508,6 +2509,7 @@ internal sealed class HomeForm : Form
                 update,
                 progress,
                 updateCancellation.Token);
+            updateProgressLocked = true;
             updateProgress.Value = 1;
             updatePercent.Text = "100%";
             updateStage.Text = "Membuka installer…";
@@ -2528,6 +2530,7 @@ internal sealed class HomeForm : Form
         catch (OperationCanceledException) when (updateCancellation.IsCancellationRequested)
         {
             updateCancelled = true;
+            updateProgressLocked = true;
             updateStage.ForeColor = AppTheme.Warning;
             updateStage.Text = "Unduhan dibatalkan.";
             updateDetail.Text = "Tidak ada perubahan yang dilakukan. Anda dapat memeriksa pembaruan lagi kapan saja.";
@@ -2577,6 +2580,7 @@ internal sealed class HomeForm : Form
 
     private void ShowUpdateOverlay(AppUpdateManifest update)
     {
+        updateProgressLocked = false;
         updateTitle.Text = $"Memperbarui ke build {update.BuildNumber}";
         updateStage.ForeColor = AppTheme.Accent;
         updateStage.Text = "Mengunduh installer…";
@@ -2593,7 +2597,7 @@ internal sealed class HomeForm : Form
 
     private void ApplyUpdateProgress(AppUpdateProgress update)
     {
-        if (updateOverlay.IsDisposed)
+        if (updateOverlay.IsDisposed || updateProgressLocked)
         {
             return;
         }
@@ -2646,6 +2650,7 @@ internal sealed class HomeForm : Form
 
     private void ShowOverlayUpdateError(string message)
     {
+        updateProgressLocked = true;
         updateStage.ForeColor = AppTheme.Danger;
         updateStage.Text = "Pembaruan gagal.";
         updateDetail.Text = message;
