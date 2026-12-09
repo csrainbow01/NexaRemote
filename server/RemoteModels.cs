@@ -188,4 +188,5 @@ public sealed record GoogleLoginResponse(
     string TokenType,
     string AccessToken,
     int ExpiresIn,
-    string Email);
+    string Email,
+    string RefreshToken);

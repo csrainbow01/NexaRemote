@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -33,6 +34,8 @@ internal sealed class HomeForm : Form
     private string? accountEmail;
     private bool accountRequestInProgress;
     private bool accountSessionPolling;
+    private bool accountSessionRefreshRunning;
+    private DateTimeOffset accountSessionRefreshRetryAfter;
     private bool accountClosing;
     private bool exitRequested;
     private bool shutdownStarted;
@@ -1291,6 +1294,7 @@ internal sealed class HomeForm : Form
 
     private async Task InitializeAsync()
     {
+        await RestoreAccountSessionAsync();
         await LoadGoogleConfigurationAsync();
         if (preferences.AutomaticUpdateChecks)
         {
@@ -1462,7 +1466,10 @@ internal sealed class HomeForm : Form
         }
     }
 
-    private async Task CompleteAccountLoginAsync(RemoteApiClient newApi, string email)
+    private async Task CompleteAccountLoginAsync(
+        RemoteApiClient newApi,
+        string email,
+        bool navigateToDevices = true)
     {
         var hostIdentity = DeviceIdentity.LoadOrCreate(DeviceKeyRole.Host);
         var controllerIdentity = DeviceIdentity.LoadOrCreate(DeviceKeyRole.Controller);
@@ -1482,13 +1489,173 @@ internal sealed class HomeForm : Form
         accountHostIdentity = hostIdentity;
         accountControllerIdentity = controllerIdentity;
         accountHostDevice = hostDevice;
+        accountSessionRefreshRetryAfter = default;
         previousApi?.Dispose();
         ResetTrustedView();
         DisplayDevices(devices);
         RebuildAccountActions();
         accountSessionTimer.Start();
-        NavigateTo(AppPage.Devices);
+        if (navigateToDevices)
+        {
+            NavigateTo(AppPage.Devices);
+        }
+        else
+        {
+            NavigateTo(AppPage.Dashboard);
+        }
+
         SetAccountNotice($"{devices.Count} perangkat dimuat. Sesi Host tetap berjalan saat jendela ditutup.");
+        SaveAccountSession();
+    }
+
+    private void SaveAccountSession()
+    {
+        if (accountApi?.RefreshToken is not { Length: > 0 } refreshToken ||
+            string.IsNullOrWhiteSpace(accountEmail))
+        {
+            return;
+        }
+
+        try
+        {
+            AccountSessionStore.Save(accountEmail, refreshToken);
+        }
+        catch (Exception ex) when (
+            ex is IOException or
+            UnauthorizedAccessException or
+            CryptographicException or
+            NotSupportedException)
+        {
+            SetAccountNotice(
+                $"Login berhasil, tetapi sesi tidak dapat disimpan: {ex.Message}",
+                error: true);
+        }
+    }
+
+    private async Task RestoreAccountSessionAsync()
+    {
+        var stored = AccountSessionStore.Load();
+        if (stored is null)
+        {
+            return;
+        }
+
+        accountDetail.Text = $"Memulihkan sesi {stored.Email}…";
+        RemoteApiClient? restoredApi = null;
+        try
+        {
+            restoredApi = new RemoteApiClient();
+            await restoredApi.RefreshSessionAsync(stored.RefreshToken);
+            if (restoredApi.RefreshToken is { Length: > 0 } rotatedToken)
+            {
+                try
+                {
+                    AccountSessionStore.Save(stored.Email, rotatedToken);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            await CompleteAccountLoginAsync(restoredApi, stored.Email, navigateToDevices: false);
+            restoredApi = null;
+            SetAccountNotice($"Sesi {stored.Email} dipulihkan.");
+        }
+        catch (RemoteApiException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            AccountSessionStore.Clear();
+            SetAccountNotice("Sesi tersimpan sudah berakhir. Silakan masuk lagi.", error: true);
+        }
+        catch (RemoteApiException ex)
+        {
+            SetAccountNotice($"Tidak dapat memulihkan sesi: {ex.Message}", error: true);
+        }
+        catch (HttpRequestException)
+        {
+            SetAccountNotice(
+                "Tidak dapat memulihkan sesi karena server tidak tersedia. Sesi tersimpan dipertahankan.",
+                error: true);
+        }
+        catch (TaskCanceledException)
+        {
+            SetAccountNotice(
+                "Pemulihan sesi melewati batas waktu. Sesi tersimpan dipertahankan.",
+                error: true);
+        }
+        catch (Exception ex) when (ex is CryptographicException or NotSupportedException)
+        {
+            SetAccountNotice($"Sesi tersimpan tidak dapat dibuka: {ex.Message}", error: true);
+        }
+        finally
+        {
+            restoredApi?.Dispose();
+            UpdateDashboard();
+        }
+    }
+
+    private async Task EnsureAccountSessionFreshAsync()
+    {
+        if (accountApi is null ||
+            accountSessionRefreshRunning ||
+            accountApi.AccessTokenExpiresAt - DateTimeOffset.UtcNow > TimeSpan.FromMinutes(5) ||
+            DateTimeOffset.UtcNow < accountSessionRefreshRetryAfter ||
+            accountApi.RefreshToken is not { Length: > 0 } refreshToken)
+        {
+            return;
+        }
+
+        accountSessionRefreshRunning = true;
+        try
+        {
+            await accountApi.RefreshSessionAsync(refreshToken);
+            accountSessionRefreshRetryAfter = default;
+            SaveAccountSession();
+        }
+        catch (RemoteApiException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            AccountSessionStore.Clear();
+            accountSessionRefreshRetryAfter = DateTimeOffset.UtcNow.AddMinutes(5);
+            await HandleExpiredAccountSessionAsync();
+        }
+        catch (HttpRequestException)
+        {
+            accountSessionRefreshRetryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
+            SetAccountNotice(
+                "Sesi login tidak dapat diperbarui karena server tidak tersedia. Mencoba lagi…",
+                error: true);
+        }
+        catch (TaskCanceledException)
+        {
+            accountSessionRefreshRetryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
+            SetAccountNotice(
+                "Pembaruan sesi login melewati batas waktu. Mencoba lagi…",
+                error: true);
+        }
+        catch (RemoteApiException ex)
+        {
+            accountSessionRefreshRetryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
+            SetAccountNotice($"Sesi login tidak dapat diperbarui: {ex.Message}", error: true);
+        }
+        finally
+        {
+            accountSessionRefreshRunning = false;
+        }
+    }
+
+    private async Task HandleExpiredAccountSessionAsync()
+    {
+        if (requestedAccountSessionId is not null ||
+            activeControllerSessionId is not null ||
+            accountShareCancellations.Count > 0)
+        {
+            SetAccountNotice(
+                "Sesi login berakhir. Akhiri sesi remote yang aktif lalu masuk lagi.",
+                error: true);
+            return;
+        }
+
+        await ChangeAccountAsync();
+        SetAccountNotice("Sesi login berakhir. Silakan masuk lagi.", error: true);
     }
 
     private Task ChangeAccountAsync()
@@ -1506,6 +1673,8 @@ internal sealed class HomeForm : Form
         }
 
         accountSessionTimer.Stop();
+        AccountSessionStore.Clear();
+        accountSessionRefreshRetryAfter = default;
         accountApi?.Dispose();
         accountApi = null;
         accountEmail = null;
@@ -1725,6 +1894,12 @@ internal sealed class HomeForm : Form
         accountSessionPolling = true;
         try
         {
+            await EnsureAccountSessionFreshAsync();
+            if (accountApi is null)
+            {
+                return;
+            }
+
             await PollIncomingAccountSessionsAsync();
             await PollTrustedAccountSessionsAsync();
             await PollControllerAccountSessionAsync();

@@ -4,11 +4,13 @@ using System.Security.Claims;
 using System.Net.Http.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.BearerToken;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using NexaRemote.Server;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -49,6 +51,11 @@ builder.Services
         options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(10);
     })
     .AddEntityFrameworkStores<RemoteDbContext>();
+builder.Services.Configure<BearerTokenOptions>(IdentityConstants.BearerScheme, options =>
+{
+    options.BearerTokenExpiration = TimeSpan.FromHours(1);
+    options.RefreshTokenExpiration = TimeSpan.FromDays(90);
+});
 builder.Services
     .AddAuthentication()
     .AddJwtBearer(googleAuthenticationScheme, options =>
@@ -257,6 +264,8 @@ auth.MapPost("/google/exchange", async (
 auth.MapPost("/google", async (
     HttpContext context,
     UserManager<IdentityUser> userManager,
+    SignInManager<IdentityUser> signInManager,
+    IOptionsMonitor<BearerTokenOptions> bearerTokenOptions,
     CancellationToken cancellationToken) =>
 {
     if (string.IsNullOrWhiteSpace(googleClientId))
@@ -333,11 +342,29 @@ auth.MapPost("/google", async (
             }
         }
 
+        var tokenPrincipal = await signInManager.CreateUserPrincipalAsync(user);
+        var now = DateTimeOffset.UtcNow;
+        var tokenOptions = bearerTokenOptions.Get(IdentityConstants.BearerScheme);
+        var accessTicket = new AuthenticationTicket(
+            tokenPrincipal,
+            new AuthenticationProperties
+            {
+                ExpiresUtc = now + tokenOptions.BearerTokenExpiration,
+            },
+            $"{IdentityConstants.BearerScheme}:AccessToken");
+        var refreshTicket = new AuthenticationTicket(
+            tokenPrincipal,
+            new AuthenticationProperties
+            {
+                ExpiresUtc = now + tokenOptions.RefreshTokenExpiration,
+            },
+            $"{IdentityConstants.BearerScheme}:RefreshToken");
         return Results.Ok(new GoogleLoginResponse(
             "Bearer",
-            authorization["Bearer ".Length..].Trim(),
-            3600,
-            email));
+            tokenOptions.BearerTokenProtector.Protect(accessTicket),
+            (int)tokenOptions.BearerTokenExpiration.TotalSeconds,
+            email,
+            tokenOptions.RefreshTokenProtector.Protect(refreshTicket)));
     }
     finally
     {

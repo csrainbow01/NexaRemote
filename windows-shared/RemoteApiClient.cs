@@ -13,6 +13,8 @@ public sealed class RemoteApiClient : IDisposable
     private readonly HttpClient httpClient;
     private readonly bool guestMode;
     private string? accessToken;
+    private string? refreshToken;
+    private DateTimeOffset accessTokenExpiresAt;
 
     public RemoteApiClient(bool guestMode = false)
     {
@@ -38,6 +40,8 @@ public sealed class RemoteApiClient : IDisposable
 
     public bool IsAuthenticated => accessToken is not null;
     public bool CanUseSupport => guestMode || IsAuthenticated;
+    public string? RefreshToken => refreshToken;
+    public DateTimeOffset AccessTokenExpiresAt => accessTokenExpiresAt;
 
     public async Task<GoogleOAuthConfig> GetGoogleOAuthConfigAsync(
         CancellationToken cancellationToken = default)
@@ -99,8 +103,28 @@ public sealed class RemoteApiClient : IDisposable
             throw new RemoteApiException("Server tidak mengembalikan token login.");
         }
 
-        accessToken = token.AccessToken;
-        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        ApplyToken(token);
+    }
+
+    public async Task RefreshSessionAsync(
+        string refreshToken,
+        CancellationToken cancellationToken = default)
+    {
+        using var response = await httpClient.PostAsJsonAsync(
+            "auth/refresh",
+            new RefreshRequest(refreshToken),
+            JsonOptions,
+            cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        var token = await response.Content.ReadFromJsonAsync<TokenResponse>(JsonOptions, cancellationToken);
+        if (token is null ||
+            string.IsNullOrWhiteSpace(token.AccessToken) ||
+            string.IsNullOrWhiteSpace(token.RefreshToken))
+        {
+            throw new RemoteApiException("Server tidak mengembalikan token sesi yang diperbarui.");
+        }
+
+        ApplyToken(token);
     }
 
     public async Task<string> LoginWithGoogleAsync(
@@ -125,8 +149,7 @@ public sealed class RemoteApiClient : IDisposable
             throw new RemoteApiException("Server tidak mengembalikan token login Google.");
         }
 
-        accessToken = result.AccessToken;
-        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        ApplyToken(result);
         return result.Email;
     }
 
@@ -524,6 +547,20 @@ public sealed class RemoteApiClient : IDisposable
 
     public void Dispose() => httpClient.Dispose();
 
+    private void ApplyToken(TokenResponse token) =>
+        ApplyToken(token.AccessToken, token.RefreshToken, token.ExpiresIn);
+
+    private void ApplyToken(GoogleLoginResponse token) =>
+        ApplyToken(token.AccessToken, token.RefreshToken, token.ExpiresIn);
+
+    private void ApplyToken(string accessToken, string refreshToken, int expiresIn)
+    {
+        this.accessToken = accessToken;
+        this.refreshToken = refreshToken;
+        accessTokenExpiresAt = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, expiresIn));
+        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+    }
+
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         if (response.IsSuccessStatusCode)
@@ -608,6 +645,8 @@ public sealed class RemoteApiClient : IDisposable
 
     private sealed record TokenResponse(string TokenType, string AccessToken, int ExpiresIn, string RefreshToken);
 
+    private sealed record RefreshRequest(string RefreshToken);
+
     private sealed record ProofChallenge(Guid Id, string Value);
 
     private sealed record RegisterDeviceRequest(
@@ -668,7 +707,8 @@ public sealed class RemoteApiClient : IDisposable
         string TokenType,
         string AccessToken,
         int ExpiresIn,
-        string Email);
+        string Email,
+        string RefreshToken);
 
     public sealed record SessionResponse(
         Guid Id,

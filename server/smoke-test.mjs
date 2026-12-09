@@ -232,6 +232,20 @@ async function run() {
   await request("/auth/register", "POST", { email, password });
   const login = await request("/auth/login?useCookies=false", "POST", { email, password });
   if (!login.accessToken) throw new Error("Login did not return an access token.");
+  if (!login.refreshToken) throw new Error("Login did not return a refresh token.");
+  const refreshedLogin = await request("/auth/refresh", "POST", { refreshToken: login.refreshToken });
+  if (!refreshedLogin.accessToken || !refreshedLogin.refreshToken) {
+    throw new Error("Token refresh did not return a new access and refresh token.");
+  }
+  const refreshedAccountInfo = await request(
+    "/auth/manage/info",
+    "GET",
+    undefined,
+    refreshedLogin.accessToken);
+  if (refreshedAccountInfo.email !== email) {
+    throw new Error("Refreshed session returned the wrong account.");
+  }
+  login.accessToken = refreshedLogin.accessToken;
 
   const host = await enrollDevice("Smoke Test Host", login.accessToken);
   const controller = await enrollDevice("Smoke Test Controller", login.accessToken);
@@ -871,7 +885,7 @@ async function run() {
   }
 
   await testGuestSupport();
-  console.log("PASS: email account flow, guest login-free support, Google OAuth configuration status, signed device enrollment, trusted-controller approval/revocation, full-access Host approval request, code authorization, screen-frame relay, Host-granted input control, session end, and code invalidation/refresh.");
+  console.log("PASS: email account flow with refresh-token rotation, guest login-free support, Google OAuth configuration status, signed device enrollment, trusted-controller approval/revocation, full-access Host approval request, code authorization, screen-frame relay, Host-granted input control, session end, and code invalidation/refresh.");
 }
 
 run().catch((error) => {
