@@ -4,7 +4,7 @@ Nexa Remote is an open-source Windows remote desktop project licensed under the 
 
 ## Current status
 
-The latest public release is **build 7**. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project does not currently have a code-signing certificate. Future releases may be signed if a suitable code-signing provider is adopted, and this policy will be updated before any signed build is published.
+The latest public release is **build 8**. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project does not currently have a code-signing certificate. Future releases may be signed if a suitable code-signing provider is adopted, and this policy will be updated before any signed build is published.
 
 ## Scope
 
@@ -47,7 +47,7 @@ Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256
 
 The SHA-256 hash must match the value in the official manifest at `https://cslink.web.id/nexa-remote/latest.json`. Do not run an installer whose hash differs.
 
-Build 7 is unsigned, so `Get-AuthenticodeSignature` reports `NotSigned`. A matching SHA-256 hash detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee.
+Build 8 is unsigned, so `Get-AuthenticodeSignature` reports `NotSigned`. A matching SHA-256 hash detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee.
 
 ## Access and MFA
 
