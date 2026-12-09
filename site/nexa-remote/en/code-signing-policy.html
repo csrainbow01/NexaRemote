@@ -53,7 +53,7 @@
           </div>
 
           <h2>Current status</h2>
-          <p>The latest public release is <strong>build 6</strong>. It is not Authenticode-signed. The project does not currently have a code-signing certificate, so Windows may show an unknown publisher warning. Future releases may be signed if the project adopts a suitable code-signing provider; this policy will be updated before any signed build is published.</p>
+          <p>The latest public release is <strong>build 7</strong>. It is not Authenticode-signed. The project does not currently have a code-signing certificate, so Windows may show an unknown publisher warning. Future releases may be signed if the project adopts a suitable code-signing provider; this policy will be updated before any signed build is published.</p>
 
           <h2>Release scope</h2>
           <p>Only the following artifacts are published as official releases:</p>
@@ -109,7 +109,7 @@
 Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256</code></pre>
           <p>The SHA-256 hash must match the value in the official manifest at <code>https://cslink.web.id/nexa-remote/latest.json</code>. Do not run an installer whose hash differs.</p>
           <div class="callout warning">
-            <strong>Build 6 is unsigned.</strong>
+            <strong>Build 7 is unsigned.</strong>
             <span><code>Get-AuthenticodeSignature</code> reports <code>NotSigned</code>. A matching SHA-256 hash detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee.</span>
           </div>
 
