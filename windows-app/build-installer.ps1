@@ -87,7 +87,7 @@ $hash = (Get-FileHash -LiteralPath $webInstallerPath -Algorithm SHA256).Hash.ToL
 $manifest = [ordered]@{
     version = $version
     buildNumber = $nextBuildNumber
-    downloadUrl = "https://cslink.web.id/nexa-remote/releases/$installerName"
+    downloadUrl = "https://cslink.web.id/nexa-remote/releases/${installerName}?v=$hash"
     sha256 = $hash
     releaseNotes = $ReleaseNotes
     publishedAtUtc = [DateTimeOffset]::UtcNow.ToString("O")
