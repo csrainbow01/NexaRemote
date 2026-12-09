@@ -2012,6 +2012,13 @@ internal sealed class HomeForm : Form
                     StartAccountHostShare(session.Id, session.ControllerName);
                 }
             }
+
+            if (accountDetail.Text.StartsWith("Tidak dapat memeriksa sesi terpercaya:", StringComparison.Ordinal) ||
+                accountDetail.Text.StartsWith("Server tidak tersedia saat memeriksa sesi terpercaya:", StringComparison.Ordinal) ||
+                accountDetail.Text.StartsWith("Pemeriksaan sesi terpercaya melewati batas waktu.", StringComparison.Ordinal))
+            {
+                SetAccountNotice("Server kembali terhubung.");
+            }
         }
         catch (RemoteApiException ex)
         {
@@ -2142,7 +2149,7 @@ internal sealed class HomeForm : Form
                 return;
             }
 
-            notice.Show();
+            notice.Show(this);
             notice.Activate();
             var socket = await accountApi.ConnectScreenAsync(
                 sessionId,

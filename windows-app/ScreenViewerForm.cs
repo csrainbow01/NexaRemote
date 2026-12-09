@@ -44,6 +44,8 @@ internal sealed class ScreenViewerForm : Form
     private FormBorderStyle previousBorderStyle;
     private FormWindowState previousWindowState;
     private Point lastTouchpadPoint;
+    private double lastPointerX = 0.5;
+    private double lastPointerY = 0.5;
     private volatile bool controlEnabled;
     private long lastMouseMoveSent;
     private ClientWebSocket? socket;
@@ -184,7 +186,7 @@ internal sealed class ScreenViewerForm : Form
             Dock = DockStyle.Fill,
             Margin = Padding.Empty,
         };
-        screen = new PictureBox
+        screen = new FocusablePictureBox
         {
             BackColor = Color.FromArgb(15, 23, 42),
             Location = Point.Empty,
@@ -194,10 +196,22 @@ internal sealed class ScreenViewerForm : Form
         screen.MouseDown += (_, eventArgs) =>
         {
             screen.Focus();
+            screen.Capture = true;
             SendMouseButton(eventArgs.Button, down: true, eventArgs.Location);
         };
-        screen.MouseUp += (_, eventArgs) => SendMouseButton(eventArgs.Button, down: false, eventArgs.Location);
+        screen.MouseUp += (_, eventArgs) =>
+        {
+            SendMouseButton(eventArgs.Button, down: false, eventArgs.Location);
+            screen.Capture = false;
+        };
         screen.MouseWheel += (_, eventArgs) => SendWheel(eventArgs.Delta, eventArgs.Location);
+        screen.MouseCaptureChanged += (_, _) =>
+        {
+            if (!screen.Capture)
+            {
+                ReleasePressedButtons();
+            }
+        };
         viewport.Controls.Add(screen);
         root.Controls.Add(viewport, 0, 1);
 
@@ -649,7 +663,7 @@ internal sealed class ScreenViewerForm : Form
 
                 if (messageType == WebSocketMessageType.Binary)
                 {
-                    DisplayFrame(message.ToArray());
+                    await DisplayFrameAsync(message.ToArray());
                 }
                 else if (messageType == WebSocketMessageType.Text)
                 {
@@ -771,6 +785,8 @@ internal sealed class ScreenViewerForm : Form
             return;
         }
 
+        lastPointerX = x;
+        lastPointerY = y;
         lastMouseMoveSent = now;
         _ = SendInputAsync(new { type = "input", kind = "mouse-move", x, y });
     }
@@ -834,9 +850,19 @@ internal sealed class ScreenViewerForm : Form
             x = pointerX;
             y = pointerY;
         }
-        else if (!TryGetNormalizedPoint(location, out x, out y))
+        else if (TryGetNormalizedPoint(location, out x, out y))
+        {
+            lastPointerX = x;
+            lastPointerY = y;
+        }
+        else if (down)
         {
             return;
+        }
+        else
+        {
+            x = lastPointerX;
+            y = lastPointerY;
         }
 
         var name = button switch
@@ -978,6 +1004,11 @@ internal sealed class ScreenViewerForm : Form
         }
         pressedKeys.Clear();
 
+        ReleasePressedButtons();
+    }
+
+    private void ReleasePressedButtons()
+    {
         foreach (var button in pressedButtons.ToArray())
         {
             _ = SendInputAsync(new
@@ -986,6 +1017,8 @@ internal sealed class ScreenViewerForm : Form
                 kind = "mouse-button",
                 button,
                 down = false,
+                x = lastPointerX,
+                y = lastPointerY,
             });
         }
         pressedButtons.Clear();
@@ -1073,11 +1106,20 @@ internal sealed class ScreenViewerForm : Form
         0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or
         0x2D or 0x2E or 0x5B or 0x5C or 0x5D or 0x6F or 0x90 or 0xA3 or 0xA5;
 
-    private void DisplayFrame(byte[] data)
+    private async Task DisplayFrameAsync(byte[] data)
     {
-        using var stream = new MemoryStream(data, writable: false);
-        using var image = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
-        var next = new Bitmap(image);
+        var next = await Task.Run(
+            () =>
+            {
+                using var stream = new MemoryStream(data, writable: false);
+                using var image = Image.FromStream(
+                    stream,
+                    useEmbeddedColorManagement: false,
+                    validateImageData: true);
+                return new Bitmap(image);
+            },
+            stop.Token);
+
         var previous = screen.Image;
         screen.Image = next;
         var firstFrame = hostResolution.IsEmpty;
@@ -1158,6 +1200,15 @@ internal sealed class ScreenViewerForm : Form
         }
 
         ApplyScreenLayout();
+    }
+}
+
+internal sealed class FocusablePictureBox : PictureBox
+{
+    public FocusablePictureBox()
+    {
+        SetStyle(ControlStyles.Selectable, true);
+        TabStop = true;
     }
 }
 

@@ -11,6 +11,10 @@ internal sealed class HostScreenShareForm : Form
     private HostShareConnection? connection;
     private bool controlEnabled;
     private bool controlRequestPending;
+    private NotifyIcon? controlTrayIcon;
+    private ContextMenuStrip? controlTrayMenu;
+    private Form? minimizedOwner;
+    private FormWindowState ownerStateBeforeControl;
 
     public HostScreenShareForm(string controllerName, Action stop)
     {
@@ -19,9 +23,9 @@ internal sealed class HostScreenShareForm : Form
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
-        MinimizeBox = false;
+        MinimizeBox = true;
         ShowInTaskbar = true;
-        ClientSize = new Size(520, 270);
+        ClientSize = new Size(520, 300);
         BackColor = Color.FromArgb(245, 247, 251);
         Font = AppFonts.Create(10f);
 
@@ -78,13 +82,14 @@ internal sealed class HostScreenShareForm : Form
             AutoSize = false,
             ForeColor = Color.FromArgb(112, 121, 139),
             Location = new Point(20, 196),
-            Size = new Size(330, 40),
-            Text = "Izin hanya berlaku untuk sesi ini dan berakhir saat sesi berhenti atau koneksi terputus.",
+            Size = new Size(330, 58),
+            Text = "Izin hanya berlaku untuk sesi ini. Saat kendali aktif, jendela ini " +
+                   "disembunyikan agar tidak menghalangi layar; buka kembali dari ikon tray.",
         });
 
         var stopButton = new Button
         {
-            Location = new Point(360, 218),
+            Location = new Point(360, 248),
             Size = new Size(140, 34),
             Text = "Hentikan",
         };
@@ -103,11 +108,20 @@ internal sealed class HostScreenShareForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && connection is not null)
+        if (disposing)
         {
-            connection.ControlStateChanged -= HandleControlStateChanged;
-            connection.StatusMessage -= HandleStatusMessage;
-            connection = null;
+            if (connection is not null)
+            {
+                connection.ControlStateChanged -= HandleControlStateChanged;
+                connection.StatusMessage -= HandleStatusMessage;
+                connection = null;
+            }
+
+            controlTrayIcon?.Dispose();
+            controlTrayIcon = null;
+            controlTrayMenu?.Dispose();
+            controlTrayMenu = null;
+            RestoreOwnerWindow();
         }
 
         base.Dispose(disposing);
@@ -150,6 +164,33 @@ internal sealed class HostScreenShareForm : Form
         }
     }
 
+    private async Task RevokeControlFromTrayAsync()
+    {
+        RestoreFromControlHide();
+        if (connection is null || controlRequestPending)
+        {
+            return;
+        }
+
+        controlRequestPending = true;
+        controlButton.Enabled = false;
+        controlStatus.ForeColor = Color.FromArgb(84, 99, 130);
+        controlStatus.Text = "Mencabut kendali…";
+        try
+        {
+            await connection.RequestControlAsync(false, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Net.WebSockets.WebSocketException)
+        {
+            controlStatus.Text = $"Permintaan kendali gagal: {ex.Message}";
+            controlButton.Enabled = true;
+        }
+        finally
+        {
+            controlRequestPending = false;
+        }
+    }
+
     private void HandleControlStateChanged(bool enabled)
     {
         if (IsDisposed || Disposing)
@@ -174,6 +215,109 @@ internal sealed class HostScreenShareForm : Form
         controlStatus.Text = enabled
             ? "AKTIF. Controller dapat mengendalikan keyboard dan mouse perangkat ini."
             : "Nonaktif. Controller hanya dapat melihat layar.";
+
+        if (enabled)
+        {
+            MinimizeOwnerWindow();
+            ShowControlTrayIcon();
+            if (Visible)
+            {
+                Hide();
+            }
+        }
+        else
+        {
+            HideControlTrayIcon();
+            RestoreOwnerWindow();
+            RestoreFromControlHide();
+        }
+    }
+
+    private void MinimizeOwnerWindow()
+    {
+        if (Owner is not Form owner ||
+            owner.IsDisposed ||
+            !owner.Visible ||
+            owner.WindowState == FormWindowState.Minimized)
+        {
+            return;
+        }
+
+        minimizedOwner = owner;
+        ownerStateBeforeControl = owner.WindowState;
+        owner.WindowState = FormWindowState.Minimized;
+    }
+
+    private void RestoreOwnerWindow()
+    {
+        if (minimizedOwner is not { IsDisposed: false } owner)
+        {
+            return;
+        }
+
+        if (owner.WindowState == FormWindowState.Minimized)
+        {
+            owner.WindowState = ownerStateBeforeControl == FormWindowState.Minimized
+                ? FormWindowState.Normal
+                : ownerStateBeforeControl;
+        }
+        minimizedOwner = null;
+    }
+
+    private void ShowControlTrayIcon()
+    {
+        if (controlTrayIcon is null)
+        {
+            controlTrayMenu = new ContextMenuStrip();
+            controlTrayMenu.Items.Add("Tampilkan jendela berbagi", null, (_, _) =>
+                RestoreFromControlHide());
+            controlTrayMenu.Items.Add("Cabut kendali", null, async (_, _) =>
+                await RevokeControlFromTrayAsync());
+            controlTrayMenu.Items.Add(new ToolStripSeparator());
+            controlTrayMenu.Items.Add("Hentikan sesi", null, (_, _) => Close());
+
+            controlTrayIcon = new NotifyIcon
+            {
+                ContextMenuStrip = controlTrayMenu,
+                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
+                Text = "Nexa Remote · Kendali aktif",
+                Visible = true,
+            };
+            controlTrayIcon.DoubleClick += (_, _) => RestoreFromControlHide();
+        }
+
+        controlTrayIcon.Visible = true;
+        controlTrayIcon.ShowBalloonTip(
+            4000,
+            "Kendali aktif",
+            "Jendela berbagi disembunyikan agar layar tidak terhalang. " +
+            "Klik ikon tray untuk mencabut kendali atau menghentikan sesi.",
+            ToolTipIcon.Info);
+    }
+
+    private void HideControlTrayIcon()
+    {
+        if (controlTrayIcon is not null)
+        {
+            controlTrayIcon.Visible = false;
+        }
+    }
+
+    private void RestoreFromControlHide()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        RestoreOwnerWindow();
+        Show();
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        Activate();
+        BringToFront();
     }
 
     private void HandleStatusMessage(string message)
@@ -191,9 +335,16 @@ internal sealed class HostScreenShareForm : Form
             return;
         }
 
-        if (!controlEnabled)
+        var isWarning =
+            message.Contains("diabaikan", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("gagal", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("tidak valid", StringComparison.OrdinalIgnoreCase);
+        if (controlEnabled && isWarning && controlTrayIcon is { Visible: true })
         {
-            controlStatus.Text = message;
+            controlTrayIcon.ShowBalloonTip(4000, "Nexa Remote", message, ToolTipIcon.Warning);
+            return;
         }
+
+        controlStatus.Text = message;
     }
 }
