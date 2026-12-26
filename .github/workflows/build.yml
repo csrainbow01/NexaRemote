@@ -61,22 +61,22 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\installer" | Out-Null
           & $iscc `
-            "/DMyAppVersion=1.0.0" `
+            "/DMyAppVersion=1.1.0" `
             "/DMyBuildNumber=$build" `
             "/DPublishDir=$env:RUNNER_TEMP\publish" `
             "/DOutputDir=$env:RUNNER_TEMP\installer" `
-            .\windows-app\NexaRemote.iss
+            .\windows-app\NexaDesk.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $installer = "$env:RUNNER_TEMP\installer\NexaRemoteSetup-build-$build.exe"
+          $installer = "$env:RUNNER_TEMP\installer\NexaDeskSetup-build-$build.exe"
           if (-not (Test-Path -LiteralPath $installer)) { throw "Installer was not produced." }
-          $ciInstaller = "$env:RUNNER_TEMP\installer\NexaRemoteSetup-ci-${{ github.run_number }}.exe"
+          $ciInstaller = "$env:RUNNER_TEMP\installer\NexaDeskSetup-ci-${{ github.run_number }}.exe"
           Copy-Item -LiteralPath $installer -Destination $ciInstaller
           Get-FileHash -LiteralPath $ciInstaller -Algorithm SHA256 | Format-List
 
       - name: Upload unsigned CI installer
         uses: actions/upload-artifact@v4
         with:
-          name: nexa-remote-ci-${{ github.run_number }}
-          path: ${{ runner.temp }}\installer\NexaRemoteSetup-ci-*.exe
+          name: nexa-desk-ci-${{ github.run_number }}
+          path: ${{ runner.temp }}\installer\NexaDeskSetup-ci-*.exe
           if-no-files-found: error

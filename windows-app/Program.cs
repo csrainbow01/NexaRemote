@@ -30,6 +30,8 @@ internal static class Program
             return;
         }
 
+        ProxyRuntime.Apply(preferences);
+
         try
         {
             AppPreferences.SetKeepComputerAwake(preferences.KeepComputerAwake);
@@ -41,6 +43,23 @@ internal static class Program
                 "Settings warning",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
+        }
+
+        if (preferences.StartWithWindows)
+        {
+            try
+            {
+                // Keep the startup entry pointing at the current executable after
+                // the NexaRemote.exe-to-NexaDesk.exe rename or a version upgrade.
+                AppPreferences.SetStartWithWindows(true);
+            }
+            catch (Exception ex) when (
+                ex is UnauthorizedAccessException or
+                System.Security.SecurityException or
+                IOException or
+                InvalidOperationException)
+            {
+            }
         }
 
         using var splash = new SplashForm();

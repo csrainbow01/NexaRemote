@@ -1,8 +1,11 @@
-Nexa Remote - Privacy notice / Kebijakan privasi
+NexaDesk - Privacy notice / Kebijakan privasi
 
-Nexa Remote relays your screen, keyboard, and mouse only while you start and approve a remote session. Account data and device metadata are used to operate the service. Nexa Remote does not sell data or run background telemetry.
+NexaDesk relays your screen, keyboard, and mouse only during a remote session you start or allow. Devices signed in to the same account can connect automatically according to your Settings; same-account access can be turned off in Settings > Security. Account data and device metadata are used to operate the service. NexaDesk does not sell data or run background telemetry.
 
-Nexa Remote hanya meneruskan layar, keyboard, dan mouse selama Anda memulai dan menyetujui sesi remote. Data akun dan metadata perangkat digunakan untuk menjalankan layanan. Nexa Remote tidak menjual data dan tidak menjalankan telemetri latar belakang.
+NexaDesk hanya meneruskan layar, keyboard, dan mouse selama sesi remote yang Anda mulai atau izinkan. Perangkat dalam akun yang sama dapat terhubung otomatis sesuai Pengaturan; akses sesama akun dapat dimatikan di Pengaturan > Keamanan. Data akun dan metadata perangkat digunakan untuk menjalankan layanan. NexaDesk tidak menjual data dan tidak menjalankan telemetri latar belakang.
+
+The optional virtual display driver runs locally on your PC and does not collect or send data.
+Driver layar virtual opsional berjalan lokal di PC Anda dan tidak mengumpulkan atau mengirim data.
 
 Read the full policy / Baca kebijakan lengkap:
 https://nexa-remote.cslink.web.id/privacy.html

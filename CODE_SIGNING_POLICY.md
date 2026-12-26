@@ -1,17 +1,19 @@
 # Release integrity and code signing policy
 
-Nexa Remote is an open-source Windows remote desktop project licensed under the Apache License 2.0. This policy describes how official release artifacts are built, reviewed, approved, and verified. Live versions are available in [Indonesian](https://nexa-remote.cslink.web.id/code-signing-policy.html) and [English](https://nexa-remote.cslink.web.id/en/code-signing-policy.html).
+NexaDesk is an open-source Windows remote desktop project licensed under the Apache License 2.0. This policy describes how official release artifacts are built, reviewed, approved, and verified. Live versions are available in [Indonesian](https://nexa-remote.cslink.web.id/code-signing-policy.html) and [English](https://nexa-remote.cslink.web.id/en/code-signing-policy.html).
 
 ## Current status
 
-The latest public release is **build 9**. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project does not currently have a code-signing certificate. Future releases may be signed if a suitable code-signing provider is adopted, and this policy will be updated before any signed build is published.
+The latest public release is **NexaDesk 1.1.0 (build 4)**. It is not Authenticode-signed, so Windows may show an unknown publisher warning. The project does not currently have a code-signing certificate. Future releases may be signed if a suitable code-signing provider is adopted, and this policy will be updated before any signed build is published.
+
+Build 4 includes an optional test-signed virtual display driver. That driver loads only on machines that trust its test certificate and does not replace the Microsoft attestation/WHQL signing required for normal public driver distribution; the installer remains unsigned.
 
 ## Scope
 
 Only artifacts built from this repository are eligible for release:
 
-- the official Windows installer `NexaRemoteSetup-build-N.exe`;
-- `NexaRemote.exe` and the .NET application files built from the same source revision.
+- the official Windows installer `NexaDeskSetup-build-N.exe`;
+- `NexaDesk.exe` and the .NET application files built from the same source revision.
 
 Third-party binaries, modified builds from other parties, and artifacts not built from a recorded commit are not published as official releases. Upstream open-source libraries included in the installer may remain unsigned.
 
@@ -41,13 +43,13 @@ Public contributor information: [GitHub Contributors](https://github.com/csrainb
 For every release:
 
 ```powershell
-Get-AuthenticodeSignature .\NexaRemoteSetup-build-N.exe
-Get-FileHash .\NexaRemoteSetup-build-N.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\NexaDeskSetup-build-N.exe
+Get-FileHash .\NexaDeskSetup-build-N.exe -Algorithm SHA256
 ```
 
 The SHA-256 hash must match the value in the official manifest at `https://cslink.web.id/nexa-remote/latest.json`. Do not run an installer whose hash differs.
 
-Build 9 is unsigned, so `Get-AuthenticodeSignature` reports `NotSigned`. A matching SHA-256 hash detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee.
+NexaDesk 1.1.0 (build 4) is unsigned, so `Get-AuthenticodeSignature` reports `NotSigned`. A matching SHA-256 hash detects corrupted or substituted downloads, but it does not provide a cryptographic publisher guarantee.
 
 ## Access and MFA
 

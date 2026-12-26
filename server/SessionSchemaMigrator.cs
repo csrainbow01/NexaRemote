@@ -75,6 +75,8 @@ internal static class SessionSchemaMigrator
                 "DecidedAtUnixMs" INTEGER NULL,
                 "TrustedAutoApproved" INTEGER NOT NULL DEFAULT 0,
                 "ControllerRequestedFullAccess" INTEGER NOT NULL DEFAULT 0,
+                "AutoControl" INTEGER NOT NULL DEFAULT 0,
+                "TransferOnly" INTEGER NOT NULL DEFAULT 0,
                 CONSTRAINT "FK_Sessions_upgraded_Devices_ControllerDeviceId"
                     FOREIGN KEY ("ControllerDeviceId") REFERENCES "Devices" ("Id") ON DELETE RESTRICT,
                 CONSTRAINT "FK_Sessions_upgraded_Devices_HostDeviceId"
@@ -107,6 +109,8 @@ internal static class SessionSchemaMigrator
             cancellationToken);
         var addedSessionColumn = !columns.Contains("TrustedAutoApproved");
         var addedFullAccessColumn = !columns.Contains("ControllerRequestedFullAccess");
+        var addedAutoControlColumn = !columns.Contains("AutoControl");
+        var addedTransferOnlyColumn = !columns.Contains("TransferOnly");
         var createdGrantTable = trustedControllerColumns.Count == 0;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (!columns.Contains("TrustedAutoApproved"))
@@ -123,6 +127,22 @@ internal static class SessionSchemaMigrator
                 connection,
                 transaction,
                 "ALTER TABLE \"Sessions\" ADD COLUMN \"ControllerRequestedFullAccess\" INTEGER NOT NULL DEFAULT 0;",
+                cancellationToken);
+        }
+        if (!columns.Contains("AutoControl"))
+        {
+            await ExecuteAsync(
+                connection,
+                transaction,
+                "ALTER TABLE \"Sessions\" ADD COLUMN \"AutoControl\" INTEGER NOT NULL DEFAULT 0;",
+                cancellationToken);
+        }
+        if (!columns.Contains("TransferOnly"))
+        {
+            await ExecuteAsync(
+                connection,
+                transaction,
+                "ALTER TABLE \"Sessions\" ADD COLUMN \"TransferOnly\" INTEGER NOT NULL DEFAULT 0;",
                 cancellationToken);
         }
 
@@ -143,7 +163,8 @@ internal static class SessionSchemaMigrator
                 ON "TrustedControllerGrants" ("ControllerDeviceId");
             """, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        if (addedSessionColumn || addedFullAccessColumn || createdGrantTable)
+        if (addedSessionColumn || addedFullAccessColumn || addedAutoControlColumn ||
+            addedTransferOnlyColumn || createdGrantTable)
         {
             logger.LogInformation("Migrated trusted-controller storage.");
         }

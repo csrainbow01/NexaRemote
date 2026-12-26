@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using NexaRemote.Windows.Shared;
 
@@ -6,15 +8,29 @@ namespace NexaRemote.App;
 
 internal sealed class ScreenViewerForm : Form
 {
-    private const int MaximumFrameBytes = 2 * 1024 * 1024;
+    private const int MaximumFrameBytes = 4 * 1024 * 1024;
     private const int MaximumTextBytes = 4 * 1024;
-    private const int MouseMoveIntervalMs = 10;
+    private const int MouseMoveMaxHz = 120;
     private const int SettingsPanelWidth = 310;
+    private const int StatsWindowMs = 500;
+    private const int StatsStaleMs = 1500;
+    // How recently a frame must have arrived before its age/capture stamp is
+    // reported as current latency. A static or idle stream must not feed the
+    // Host a stale timestamp that looks like growing queueing delay.
+    private const int FrameLagFreshMs = 600;
     private readonly RemoteApiClient api;
     private readonly DeviceIdentity identity;
     private readonly Guid sessionId;
+    private readonly bool localPreview;
+    private readonly bool localViewOnly;
+    private readonly string hostLabel;
+    private bool closingConfirmed;
     private readonly CancellationTokenSource stop = new();
+    private readonly CancellationToken stopToken;
     private readonly SemaphoreSlim sendGate = new(1, 1);
+    private readonly ConcurrentQueue<byte[]> controlSendQueue = new();
+    private readonly ConcurrentQueue<byte[]> inputSendQueue = new();
+    private readonly SemaphoreSlim sendPumpSignal = new(0, 1);
     private readonly Label status;
     private readonly Label controlStatus;
     private readonly Label resolutionStatus;
@@ -47,15 +63,59 @@ internal sealed class ScreenViewerForm : Form
     private double lastPointerX = 0.5;
     private double lastPointerY = 0.5;
     private volatile bool controlEnabled;
-    private long lastMouseMoveSent;
-    private ClientWebSocket? socket;
+    private byte[]? pendingMouseMove;
+    private int sendPumpStarted;
+    private long lastMouseMoveSentAt;
+    private WebSocket? socket;
+    private SessionDataChannel? dataChannel;
+    private FileTransferForm? transferForm;
+    private ClipboardFileSync? clipboardSync;
+    private bool pendingTransferShow;
+    private bool fileTransferUnavailable;
+    private FlowLayoutPanel actionsBar = null!;
+    private FlatButton fileButton = null!;
+    private H264VideoPipeline? h264Pipeline;
+    private Bitmap? pendingDecodedFrame;
+    private int decodedFramePostQueued;
+    private int h264Failures;
+    private int protocolFallbackRequested;
+    private string activeCodec = "JPEG";
+    private long statsWindowStarted;
+    private long statsWindowBytes;
+    private long statsWindowPresentedBase;
+    private long h264PresentedFrames;
+    private int statsWindowJpegFrames;
+    private long statsLastActivityAt;
+    private double measuredRecvFps;
+    private double measuredMbps;
+    private volatile int measuredRttMs = -1;
+    private readonly ConcurrentDictionary<long, long> pendingProbes = new();
+    private long latencyProbeId;
+    private long lastKeyFrameRequestAt;
+    private int lastReportedDroppedFrames;
+    private int latestFrameHostMs16;
+    private long latestFrameHostAt;
+    private readonly HashSet<ShortcutChord> controllerShortcutChords = [];
+    private readonly Dictionary<ShortcutChord, KeyboardShortcutAction> functionShortcutActions = [];
 
-    public ScreenViewerForm(RemoteApiClient api, DeviceIdentity identity, Guid sessionId)
+    public ScreenViewerForm(
+        RemoteApiClient api,
+        DeviceIdentity identity,
+        Guid sessionId,
+        bool localPreview = false,
+        bool localViewOnly = false,
+        string? hostLabel = null)
     {
         this.api = api;
         this.identity = identity;
         this.sessionId = sessionId;
-        Text = "Nexa Remote - Tampilan Layar";
+        this.localPreview = localPreview;
+        this.localViewOnly = localViewOnly;
+        stopToken = stop.Token;
+        this.hostLabel = hostLabel ?? (localPreview ? "this PC" : "the Host");
+        Text = localPreview
+            ? localViewOnly ? "NexaDesk - Local View" : "NexaDesk - Local Desktop"
+            : "NexaDesk - Screen View";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(760, 520);
         ClientSize = new Size(1180, 760);
@@ -63,6 +123,7 @@ internal sealed class ScreenViewerForm : Form
         Font = AppTheme.Font(9.5f);
         KeyPreview = true;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        LoadKeyboardShortcuts();
 
         root = new TableLayoutPanel
         {
@@ -94,7 +155,9 @@ internal sealed class ScreenViewerForm : Form
             ForeColor = AppTheme.Text,
             Location = new Point(18, 12),
             Size = new Size(600, 24),
-            Text = "Menghubungkan ke Host…",
+            Text = localPreview
+                ? localViewOnly ? "Starting local view mode..." : "Starting the local desktop..."
+                : "Connecting to the Host...",
         };
         header.Controls.Add(status);
         controlStatus = new Label
@@ -105,7 +168,11 @@ internal sealed class ScreenViewerForm : Form
             ForeColor = AppTheme.Muted,
             Location = new Point(18, 39),
             Size = new Size(600, 22),
-            Text = "Kendali nonaktif · Host dapat mengizinkan kendali dari jendela berbagi layar.",
+            Text = localPreview
+                ? localViewOnly
+                    ? "Local view · control is disabled for this PC."
+                    : "Local desktop · control is disabled for this PC."
+                : "Connecting control...",
         };
         header.Controls.Add(controlStatus);
         resolutionStatus = new Label
@@ -115,18 +182,28 @@ internal sealed class ScreenViewerForm : Form
             Font = AppTheme.Font(8.4f),
             ForeColor = AppTheme.Muted,
             Size = new Size(222, 20),
-            Text = "Menunggu resolusi Host…",
+            Text = localPreview ? "Waiting for the local screen..." : "Waiting for the Host resolution...",
             TextAlign = ContentAlignment.MiddleRight,
         };
         header.Controls.Add(resolutionStatus);
 
-        var actions = new FlowLayoutPanel
+        actionsBar = new FlowLayoutPanel
         {
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             FlowDirection = FlowDirection.LeftToRight,
-            Size = new Size(426, 38),
+            Size = new Size(536, 38),
             WrapContents = false,
         };
+        fileButton = new FlatButton
+        {
+            Glyph = "\uE8B7",
+            Enabled = false,
+            Margin = new Padding(0, 0, 6, 0),
+            Size = new Size(104, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Files",
+        };
+        fileButton.Click += (_, _) => ShowFileTransfer();
         var fitButton = new FlatButton
         {
             Glyph = "\uE9A6",
@@ -150,7 +227,7 @@ internal sealed class ScreenViewerForm : Form
             Margin = new Padding(0, 0, 6, 0),
             Size = new Size(124, 34),
             Style = FlatButtonStyle.Ghost,
-            Text = "Pengaturan",
+            Text = "Settings",
         };
         settingsButton.Click += (_, _) => ToggleSettingsPanel();
         var closeButton = new FlatButton
@@ -158,21 +235,22 @@ internal sealed class ScreenViewerForm : Form
             Margin = Padding.Empty,
             Size = new Size(96, 34),
             Style = FlatButtonStyle.Secondary,
-            Text = "Tutup",
+            Text = "Close",
         };
         closeButton.Click += (_, _) => Close();
-        actions.Controls.Add(fitButton);
-        actions.Controls.Add(actualButton);
-        actions.Controls.Add(settingsButton);
-        actions.Controls.Add(closeButton);
-        header.Controls.Add(actions);
+        actionsBar.Controls.Add(fileButton);
+        actionsBar.Controls.Add(fitButton);
+        actionsBar.Controls.Add(actualButton);
+        actionsBar.Controls.Add(settingsButton);
+        actionsBar.Controls.Add(closeButton);
+        header.Controls.Add(actionsBar);
         header.Resize += (_, _) =>
         {
-            actions.Location = new Point(
-                Math.Max(8, header.ClientSize.Width - actions.Width - 10),
+            actionsBar.Location = new Point(
+                Math.Max(8, header.ClientSize.Width - actionsBar.Width - 10),
                 9);
             resolutionStatus.Location = new Point(
-                Math.Max(8, actions.Left - resolutionStatus.Width - 10),
+                Math.Max(8, actionsBar.Left - resolutionStatus.Width - 10),
                 11);
             var labelWidth = Math.Max(120, resolutionStatus.Left - 28);
             status.Width = labelWidth;
@@ -226,21 +304,43 @@ internal sealed class ScreenViewerForm : Form
         header.SizeChanged += (_, _) => UpdateResolutionStatus();
         viewport.Resize += (_, _) => UpdateResolutionStatus();
 
-        Shown += async (_, _) => await ReceiveScreenAsync();
+        Shown += (_, _) => _ = Task.Run(ReceiveScreenAsync);
         KeyDown += OnKeyDown;
         KeyUp += OnKeyUp;
         Deactivate += (_, _) => ReleasePressedInput();
-        FormClosing += (_, _) =>
+        FormClosing += (_, eventArgs) =>
         {
+            if (!closingConfirmed && eventArgs.CloseReason == CloseReason.UserClosing)
+            {
+                var result = MessageBox.Show(
+                    this,
+                    $"Disconnect from {hostLabel}?",
+                    "Disconnect",
+                    MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Question);
+                if (result != DialogResult.OK)
+                {
+                    eventArgs.Cancel = true;
+                    return;
+                }
+                closingConfirmed = true;
+            }
+
             pressedKeys.Clear();
             pressedButtons.Clear();
+            DisposeDataChannelUi();
             stop.Cancel();
             socket?.Abort();
         };
         FormClosed += (_, _) =>
         {
+            var pipeline = Interlocked.Exchange(ref h264Pipeline, null);
+            pipeline?.Dispose();
+            Interlocked.Exchange(ref pendingDecodedFrame, null)?.Dispose();
             screen.Image?.Dispose();
-            stop.Dispose();
+            // The stop CTS is intentionally left undisposed: receive, send,
+            // feedback, decode and data-channel tasks may still be unwinding
+            // and registering the cached stopToken must never throw.
         };
     }
 
@@ -274,7 +374,7 @@ internal sealed class ScreenViewerForm : Form
         };
         panel.Controls.Add(content);
 
-        var heading = AppTheme.Label("Tampilan & mouse", 12f, AppTheme.Text, FontStyle.Bold);
+        var heading = AppTheme.Label("Display & mouse", 12f, AppTheme.Text, FontStyle.Bold);
         heading.Margin = new Padding(0, 0, 0, 4);
         content.Controls.Add(heading);
         var subtitle = new Label
@@ -284,16 +384,16 @@ internal sealed class ScreenViewerForm : Form
             ForeColor = AppTheme.Muted,
             Margin = new Padding(0, 0, 0, 14),
             Size = new Size(258, 36),
-            Text = "Atur cara layar Host ditampilkan dan bagaimana input dikirim.",
+            Text = "Choose how the Host screen is shown and how input is sent.",
         };
         content.Controls.Add(subtitle);
 
-        content.Controls.Add(CreateFieldLabel("Mode tampilan"));
+        content.Controls.Add(CreateFieldLabel("View mode"));
         modeCombo = AppTheme.Combo();
         modeCombo.Items.AddRange(new object[]
         {
-            "Ikuti resolusi Host",
-            "Sesuaikan jendela (fit)",
+            "Follow Host resolution",
+            "Fit window",
             "100%",
             "75%",
             "50%",
@@ -324,19 +424,19 @@ internal sealed class ScreenViewerForm : Form
             ForeColor = AppTheme.Muted,
             Margin = new Padding(0, 0, 0, 16),
             Size = new Size(258, 36),
-            Text = "Resolusi Host belum diterima.",
+            Text = "The Host resolution has not been received yet.",
         };
         content.Controls.Add(hostInfo);
         modeCombo.Tag = hostInfo;
 
         content.Controls.Add(CreateSeparator());
 
-        content.Controls.Add(CreateFieldLabel("Mode mouse"));
+        content.Controls.Add(CreateFieldLabel("Mouse mode"));
         pointerCombo = AppTheme.Combo();
         pointerCombo.Items.AddRange(new object[]
         {
-            "Mouse langsung",
-            "Touchpad (HP/tablet)",
+            "Direct mouse",
+            "Touchpad (phone/tablet)",
         });
         pointerCombo.Margin = new Padding(0, 0, 0, 6);
         pointerCombo.SelectedIndex = 0;
@@ -356,11 +456,11 @@ internal sealed class ScreenViewerForm : Form
             ForeColor = AppTheme.Muted,
             Margin = new Padding(0, 0, 0, 12),
             Size = new Size(258, 52),
-            Text = "Mouse langsung memetakan posisi kursor. Touchpad menggerakkan pointer secara relatif, cocok untuk HP atau tablet.",
+            Text = "Direct mouse maps the cursor position. Touchpad moves the pointer relatively, which suits phones or tablets.",
         };
         content.Controls.Add(mouseHint);
 
-        content.Controls.Add(CreateFieldLabel("Sensitivitas touchpad"));
+        content.Controls.Add(CreateFieldLabel("Touchpad sensitivity"));
         sensitivityBar = new TrackBar
         {
             LargeChange = 25,
@@ -387,7 +487,7 @@ internal sealed class ScreenViewerForm : Form
             AutoSize = true,
             Font = AppTheme.Font(9),
             Margin = new Padding(0, 10, 0, 12),
-            Text = "Balik arah gulir",
+            Text = "Invert scroll direction",
         };
         invertCheck.CheckedChanged += (_, _) => invertScrollChecked = invertCheck.Checked;
         content.Controls.Add(invertCheck);
@@ -398,7 +498,7 @@ internal sealed class ScreenViewerForm : Form
             Margin = new Padding(0, 0, 0, 8),
             Size = new Size(150, 34),
             Style = FlatButtonStyle.Secondary,
-            Text = "Pusatkan pointer",
+            Text = "Center pointer",
         };
         centerButton.Click += (_, _) => ResetTouchpadPointer();
         content.Controls.Add(centerButton);
@@ -409,7 +509,7 @@ internal sealed class ScreenViewerForm : Form
             Margin = new Padding(0, 0, 0, 12),
             Size = new Size(150, 34),
             Style = FlatButtonStyle.Secondary,
-            Text = "Layar penuh",
+            Text = "Full screen",
         };
         fullScreenButton.Click += (_, _) => ToggleFullScreen();
         content.Controls.Add(fullScreenButton);
@@ -421,7 +521,7 @@ internal sealed class ScreenViewerForm : Form
             ForeColor = AppTheme.Muted,
             Margin = new Padding(0, 0, 0, 0),
             Size = new Size(258, 48),
-            Text = "F11: layar penuh · Esc: keluar dari layar penuh. Pengaturan ini hanya memengaruhi jendela tampilan.",
+            Text = "F11: full screen · Esc: leave full screen. These settings only affect the view window.",
         };
         content.Controls.Add(shortcutHint);
 
@@ -601,7 +701,7 @@ internal sealed class ScreenViewerForm : Form
         }
         if (controlEnabled)
         {
-            _ = SendInputAsync(new { type = "input", kind = "mouse-move", x = pointerX, y = pointerY });
+            QueueMouseMove(pointerX, pointerY);
         }
     }
 
@@ -609,20 +709,69 @@ internal sealed class ScreenViewerForm : Form
     {
         try
         {
-            socket = await api.ConnectScreenAsync(
+            var directSocket = await DirectSessionClient.TryConnectAsync(
+                api,
+                sessionId,
+                identity,
+                "screen",
+                waitForRegistration: true,
+                registrationWait: TimeSpan.FromMilliseconds(1600),
+                stopToken);
+            var screenDirect = directSocket is not null;
+            socket = directSocket ?? await api.ConnectScreenAsync(
                 sessionId,
                 identity,
                 DeviceKeyRole.Controller,
-                stop.Token);
-            status.Text = "Terhubung · tampilan layar aktif.";
+                stopToken);
+            PostToUi(() =>
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    fileButton.Enabled = true;
+                }
+            });
+            SetStatus(
+                localPreview
+                    ? localViewOnly
+                        ? "Connected · local view is active."
+                        : "Connected · local desktop is active."
+                    : screenDirect
+                        ? "Connected · direct peer-to-peer screen sharing is active."
+                        : "Connected · screen sharing is active.");
+            _ = SessionLiveness.WatchAsync(
+                api,
+                sessionId,
+                () => PostToUi(() =>
+                {
+                    if (stop.IsCancellationRequested || IsDisposed || Disposing)
+                    {
+                        return;
+                    }
+
+                    SetStatus("The session has ended.");
+                    CloseWithoutPrompt();
+                }),
+                stopToken);
+            var statsStarted = Environment.TickCount64;
+            statsWindowStarted = statsStarted;
+            statsWindowBytes = 0;
+            statsWindowPresentedBase = Interlocked.Read(ref h264PresentedFrames);
+            statsWindowJpegFrames = 0;
+            Volatile.Write(ref statsLastActivityAt, statsStarted);
+            Volatile.Write(ref measuredRecvFps, 0d);
+            measuredMbps = 0;
+            EnsureSendPump();
+            await SendScreenProtocolRequestAsync(2);
+            _ = FeedbackLoopAsync(stopToken);
+            _ = AttachDataChannelAsync(screenDirect);
             var buffer = new byte[32 * 1024];
 
             while (socket.State == WebSocketState.Open && !stop.IsCancellationRequested)
             {
-                var result = await socket.ReceiveAsync(buffer.AsMemory(), stop.Token);
+                var result = await socket.ReceiveAsync(buffer.AsMemory(), stopToken);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
-                    status.Text = "Host menghentikan berbagi layar.";
+                    SetStatus("The Host stopped sharing the screen.");
                     SetControlState(enabled: false);
                     return;
                 }
@@ -634,12 +783,12 @@ internal sealed class ScreenViewerForm : Form
                     if (messageType == WebSocketMessageType.Binary &&
                         message.Length + result.Count > MaximumFrameBytes)
                     {
-                        throw new WebSocketException("Frame layar melebihi batas ukuran yang diizinkan.");
+                        throw new WebSocketException("The screen frame exceeds the allowed size.");
                     }
                     if (messageType == WebSocketMessageType.Text &&
                         message.Length + result.Count > MaximumTextBytes)
                     {
-                        throw new WebSocketException("Pesan kendali melebihi batas ukuran yang diizinkan.");
+                        throw new WebSocketException("The control message exceeds the allowed size.");
                     }
 
                     message.Write(buffer, 0, result.Count);
@@ -648,22 +797,22 @@ internal sealed class ScreenViewerForm : Form
                         break;
                     }
 
-                    result = await socket.ReceiveAsync(buffer.AsMemory(), stop.Token);
+                    result = await socket.ReceiveAsync(buffer.AsMemory(), stopToken);
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
-                        status.Text = "Host menghentikan berbagi layar.";
+                        SetStatus("The Host stopped sharing the screen.");
                         SetControlState(enabled: false);
                         return;
                     }
                     if (result.MessageType != messageType)
                     {
-                        throw new WebSocketException("Server mencampur jenis pesan layar dan kendali.");
+                        throw new WebSocketException("The server mixed screen and control message types.");
                     }
                 }
 
                 if (messageType == WebSocketMessageType.Binary)
                 {
-                    await DisplayFrameAsync(message.ToArray());
+                    await HandleFrameAsync(message.ToArray());
                 }
                 else if (messageType == WebSocketMessageType.Text)
                 {
@@ -671,7 +820,7 @@ internal sealed class ScreenViewerForm : Form
                 }
                 else
                 {
-                    throw new WebSocketException("Server mengirim pesan dengan format yang tidak didukung.");
+                    throw new WebSocketException("The server sent an unsupported message format.");
                 }
             }
         }
@@ -680,26 +829,26 @@ internal sealed class ScreenViewerForm : Form
         }
         catch (RemoteApiException ex)
         {
-            status.Text = $"Koneksi ditolak: {ex.Message}";
+            SetStatus($"Connection refused: {ex.Message}");
         }
         catch (HttpRequestException ex)
         {
-            status.Text = $"Server tidak terjangkau: {ex.Message}";
+            SetStatus($"The server is unreachable: {ex.Message}");
         }
         catch (WebSocketException ex)
         {
             if (!stop.IsCancellationRequested)
             {
-                status.Text = $"Berbagi layar terputus: {ex.Message}";
+                SetStatus($"Screen sharing disconnected: {ex.Message}");
             }
         }
         catch (ArgumentException ex)
         {
-            status.Text = $"Frame layar tidak valid: {ex.Message}";
+            SetStatus($"Invalid screen frame: {ex.Message}");
         }
         catch (TaskCanceledException ex)
         {
-            status.Text = $"Batas waktu koneksi: {ex.Message}";
+            SetStatus($"Connection timed out: {ex.Message}");
         }
         finally
         {
@@ -714,20 +863,190 @@ internal sealed class ScreenViewerForm : Form
         {
             using var document = JsonDocument.Parse(payload);
             var root = document.RootElement;
-            if (root.ValueKind == JsonValueKind.Object &&
-                root.TryGetProperty("type", out var type) &&
-                type.ValueKind == JsonValueKind.String &&
-                type.GetString() == "control" &&
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("type", out var type) ||
+                type.ValueKind != JsonValueKind.String)
+            {
+                return;
+            }
+
+            if (type.GetString() == "control" &&
                 root.TryGetProperty("enabled", out var enabled) &&
                 enabled.ValueKind is JsonValueKind.True or JsonValueKind.False)
             {
                 SetControlState(enabled.GetBoolean());
+                return;
+            }
+
+            if (type.GetString() == "screen-protocol" &&
+                root.TryGetProperty("version", out var version) &&
+                version.TryGetInt32(out var versionValue) &&
+                versionValue == 1)
+            {
+                SetStatus("The Host is using JPEG streaming.");
+                return;
+            }
+
+            if (type.GetString() == "latency-probe" &&
+                root.TryGetProperty("id", out var probeIdElement) &&
+                probeIdElement.ValueKind == JsonValueKind.Number &&
+                probeIdElement.TryGetInt64(out var probeId) &&
+                pendingProbes.TryRemove(probeId, out var sentAt))
+            {
+                var rtt = Environment.TickCount64 - sentAt;
+                if (rtt is >= 0 and <= 60_000)
+                {
+                    measuredRttMs = (int)rtt;
+                }
             }
         }
         catch (JsonException)
         {
-            status.Text = "Server mengirim pesan kendali yang tidak valid.";
+            SetStatus("The server sent an invalid control message.");
         }
+    }
+
+    private async Task AttachDataChannelAsync(bool preferDirect)
+    {
+        SessionDataChannel? channel = null;
+        try
+        {
+            WebSocket? dataSocket = null;
+            if (preferDirect)
+            {
+                dataSocket = await DirectSessionClient.TryConnectAsync(
+                    api,
+                    sessionId,
+                    identity,
+                    "data",
+                    waitForRegistration: false,
+                    registrationWait: TimeSpan.Zero,
+                    stopToken).ConfigureAwait(false);
+            }
+
+            dataSocket ??= await api.ConnectDataAsync(
+                sessionId,
+                identity,
+                DeviceKeyRole.Controller,
+                stopToken).ConfigureAwait(false);
+            channel = new SessionDataChannel(dataSocket);
+            var attached = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var posted = PostToUi(() =>
+            {
+                if (stop.IsCancellationRequested || IsDisposed || Disposing)
+                {
+                    attached.TrySetResult(false);
+                    return;
+                }
+
+                dataChannel = channel;
+                fileTransferUnavailable = false;
+                transferForm = new FileTransferForm(
+                    channel,
+                    "Host",
+                    GetTransferBudgetBytesPerSecond);
+                if (!localPreview)
+                {
+                    clipboardSync = new ClipboardFileSync(
+                        transferForm.Session,
+                        SetStatus);
+                    clipboardSync.Start(announceCurrent: false);
+                }
+                if (pendingTransferShow)
+                {
+                    pendingTransferShow = false;
+                    transferForm.ShowWindow();
+                }
+                fileButton.Enabled = true;
+                attached.TrySetResult(true);
+            });
+            if (!posted)
+            {
+                attached.TrySetResult(false);
+            }
+
+            var ready = false;
+            try
+            {
+                ready = await attached.Task.WaitAsync(stopToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            if (!ready || stop.IsCancellationRequested)
+            {
+                PostToUi(DisposeDataChannelUi);
+                channel.Dispose();
+                return;
+            }
+
+            _ = channel.ReceiveAsync(stopToken);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            channel?.Dispose();
+        }
+        catch (Exception ex) when (
+            ex is RemoteApiException or HttpRequestException or WebSocketException or
+                TaskCanceledException or InvalidOperationException or ObjectDisposedException)
+        {
+            channel?.Dispose();
+            PostToUi(() =>
+            {
+                pendingTransferShow = false;
+                fileTransferUnavailable = true;
+                if (!IsDisposed && !Disposing)
+                {
+                    fileButton.Enabled = false;
+                }
+            });
+            SetStatus($"File transfer is unavailable: {ex.Message}");
+        }
+    }
+
+    private void DisposeDataChannelUi()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+        clipboardSync?.Dispose();
+        clipboardSync = null;
+        pendingTransferShow = false;
+        fileTransferUnavailable = true;
+        transferForm?.Shutdown();
+        transferForm = null;
+        dataChannel?.Dispose();
+        dataChannel = null;
+        fileButton.Enabled = false;
+    }
+
+    public void ShowTransferWindow() => ShowFileTransfer();
+
+    public void CloseWithoutPrompt()
+    {
+        closingConfirmed = true;
+        Close();
+    }
+
+    private void ShowFileTransfer()
+    {
+        if (transferForm is not null && !transferForm.IsDisposed)
+        {
+            pendingTransferShow = false;
+            transferForm.ShowWindow();
+            return;
+        }
+
+        if (fileTransferUnavailable)
+        {
+            status.Text = "File transfer is not available for this session.";
+            return;
+        }
+
+        pendingTransferShow = true;
+        status.Text = "Preparing the file transfer window…";
     }
 
     private void SetControlState(bool enabled)
@@ -736,12 +1055,32 @@ internal sealed class ScreenViewerForm : Form
         {
             return;
         }
-        if (InvokeRequired)
+        if (InvokeRequired || !IsHandleCreated)
         {
+            // Reflect the change immediately for code reading the volatile
+            // flag, then marshal the control updates onto the UI thread.
+            controlEnabled = enabled;
+            if (!enabled)
+            {
+                Interlocked.Exchange(ref pendingMouseMove, null);
+                while (inputSendQueue.TryDequeue(out _))
+                {
+                }
+            }
             if (IsHandleCreated)
             {
-                BeginInvoke(() => SetControlState(enabled));
+                PostToUi(() => ApplyControlState(enabled));
             }
+            return;
+        }
+
+        ApplyControlState(enabled);
+    }
+
+    private void ApplyControlState(bool enabled)
+    {
+        if (IsDisposed || Disposing)
+        {
             return;
         }
 
@@ -750,14 +1089,22 @@ internal sealed class ScreenViewerForm : Form
         {
             pressedKeys.Clear();
             pressedButtons.Clear();
+            Interlocked.Exchange(ref pendingMouseMove, null);
+            while (inputSendQueue.TryDequeue(out _))
+            {
+            }
             controlStatus.ForeColor = AppTheme.Muted;
-            controlStatus.Text = "Kendali nonaktif · Host hanya mengizinkan tampilan layar.";
+            controlStatus.Text = localPreview
+                ? localViewOnly
+                    ? "Local view · control is disabled for this PC."
+                    : "Local desktop · control is disabled for this PC."
+                : "Control is off · you are viewing the screen only.";
             viewport.BackColor = Color.FromArgb(15, 23, 42);
         }
         else
         {
             controlStatus.ForeColor = AppTheme.Danger;
-            controlStatus.Text = "Kendali AKTIF · keyboard dan mouse Anda mengendalikan Host.";
+            controlStatus.Text = "Control is ACTIVE · your keyboard and mouse control the Host.";
             viewport.BackColor = Color.FromArgb(127, 29, 29);
         }
     }
@@ -775,11 +1122,6 @@ internal sealed class ScreenViewerForm : Form
             return;
         }
 
-        var now = Environment.TickCount64;
-        if (now - lastMouseMoveSent < MouseMoveIntervalMs)
-        {
-            return;
-        }
         if (!TryGetNormalizedPoint(location, out var x, out var y))
         {
             return;
@@ -787,8 +1129,7 @@ internal sealed class ScreenViewerForm : Form
 
         lastPointerX = x;
         lastPointerY = y;
-        lastMouseMoveSent = now;
-        _ = SendInputAsync(new { type = "input", kind = "mouse-move", x, y });
+        QueueMouseMove(x, y);
     }
 
     private void MoveTouchpadPointer(Point location)
@@ -821,7 +1162,7 @@ internal sealed class ScreenViewerForm : Form
             pointerY + (deltaY * sensitivity / screen.ClientSize.Height),
             0,
             1);
-        _ = SendInputAsync(new { type = "input", kind = "mouse-move", x = pointerX, y = pointerY });
+        QueueMouseMove(pointerX, pointerY);
 
         var margin = 12;
         if (location.X <= margin ||
@@ -888,7 +1229,7 @@ internal sealed class ScreenViewerForm : Form
             pressedButtons.Remove(name);
         }
 
-        _ = SendInputAsync(new { type = "input", kind = "mouse-button", button = name, down, x, y });
+        SendInput(new { type = "input", kind = "mouse-button", button = name, down, x, y });
     }
 
     private void SendWheel(int delta, Point location)
@@ -910,7 +1251,7 @@ internal sealed class ScreenViewerForm : Form
             return;
         }
 
-        _ = SendInputAsync(new
+        SendInput(new
         {
             type = "input",
             kind = "wheel",
@@ -918,6 +1259,68 @@ internal sealed class ScreenViewerForm : Form
             x,
             y,
         });
+    }
+
+    private void LoadKeyboardShortcuts()
+    {
+        var preferences = AppPreferences.LoadOrDefault();
+        foreach (var value in preferences.ControllerShortcuts)
+        {
+            if (ShortcutChord.TryParse(value, out var chord) && !chord.IsEmpty)
+            {
+                controllerShortcutChords.Add(chord);
+            }
+        }
+
+        var resolved = KeyboardShortcutCatalog.Resolve(preferences.FunctionShortcuts);
+        foreach (var definition in KeyboardShortcutCatalog.Definitions)
+        {
+            if (resolved.TryGetValue(definition.Id, out var value) &&
+                ShortcutChord.TryParse(value, out var chord) &&
+                !chord.IsEmpty)
+            {
+                functionShortcutActions[chord] = definition.Action;
+            }
+        }
+    }
+
+    private bool TryHandleLocalShortcut(ShortcutChord chord)
+    {
+        if (chord.IsEmpty)
+        {
+            return false;
+        }
+
+        if (controllerShortcutChords.Contains(chord))
+        {
+            return true;
+        }
+
+        if (!functionShortcutActions.TryGetValue(chord, out var action))
+        {
+            return false;
+        }
+
+        switch (action)
+        {
+            case KeyboardShortcutAction.ToggleFullscreen:
+                ToggleFullScreen();
+                break;
+            case KeyboardShortcutAction.OpenFileTransfer:
+                ShowFileTransfer();
+                break;
+            case KeyboardShortcutAction.Disconnect:
+                Close();
+                break;
+            case KeyboardShortcutAction.ShowHideToolbar:
+                actionsBar.Visible = !actionsBar.Visible;
+                break;
+            default:
+                status.Text = "This shortcut is not available in this view window.";
+                break;
+        }
+
+        return true;
     }
 
     private void OnKeyDown(object? sender, KeyEventArgs eventArgs)
@@ -936,6 +1339,13 @@ internal sealed class ScreenViewerForm : Form
             eventArgs.SuppressKeyPress = true;
             return;
         }
+        var chord = ShortcutChord.FromKeyEvent(eventArgs.KeyCode, eventArgs.Modifiers);
+        if (TryHandleLocalShortcut(chord))
+        {
+            eventArgs.Handled = true;
+            eventArgs.SuppressKeyPress = true;
+            return;
+        }
         if (!controlEnabled || eventArgs.KeyCode == Keys.None)
         {
             return;
@@ -949,7 +1359,7 @@ internal sealed class ScreenViewerForm : Form
         eventArgs.Handled = true;
         eventArgs.SuppressKeyPress = true;
         pressedKeys.Add(vk);
-        _ = SendInputAsync(new
+        SendInput(new
         {
             type = "input",
             kind = "key",
@@ -974,7 +1384,7 @@ internal sealed class ScreenViewerForm : Form
         eventArgs.Handled = true;
         eventArgs.SuppressKeyPress = true;
         pressedKeys.Remove(vk);
-        _ = SendInputAsync(new
+        SendInput(new
         {
             type = "input",
             kind = "key",
@@ -993,7 +1403,7 @@ internal sealed class ScreenViewerForm : Form
 
         foreach (var vk in pressedKeys.ToArray())
         {
-            _ = SendInputAsync(new
+            SendInput(new
             {
                 type = "input",
                 kind = "key",
@@ -1011,7 +1421,7 @@ internal sealed class ScreenViewerForm : Form
     {
         foreach (var button in pressedButtons.ToArray())
         {
-            _ = SendInputAsync(new
+            SendInput(new
             {
                 type = "input",
                 kind = "mouse-button",
@@ -1024,44 +1434,268 @@ internal sealed class ScreenViewerForm : Form
         pressedButtons.Clear();
     }
 
-    private async Task SendInputAsync(object payload)
+    private void SendInput(object payload)
     {
-        var currentSocket = socket;
-        if (!controlEnabled || currentSocket is null || currentSocket.State != WebSocketState.Open)
+        if (!controlEnabled || stop.IsCancellationRequested)
         {
             return;
         }
 
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-        try
+        inputSendQueue.Enqueue(JsonSerializer.SerializeToUtf8Bytes(payload));
+        SignalSendPump();
+    }
+
+    private void QueueMouseMove(double x, double y)
+    {
+        if (!controlEnabled || stop.IsCancellationRequested)
         {
-            await sendGate.WaitAsync(stop.Token);
+            return;
+        }
+
+        Interlocked.Exchange(
+            ref pendingMouseMove,
+            JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "input",
+                kind = "mouse-move",
+                x,
+                y,
+            }));
+        SignalSendPump();
+    }
+
+    private void EnqueueControlSend(byte[] payload)
+    {
+        if (stop.IsCancellationRequested)
+        {
+            return;
+        }
+
+        controlSendQueue.Enqueue(payload);
+        SignalSendPump();
+    }
+
+    private void SignalSendPump()
+    {
+        if (sendPumpSignal.CurrentCount == 0)
+        {
             try
             {
-                await currentSocket.SendAsync(
-                    bytes,
-                    WebSocketMessageType.Text,
-                    endOfMessage: true,
-                    stop.Token);
+                sendPumpSignal.Release();
             }
-            finally
+            catch (SemaphoreFullException)
             {
-                sendGate.Release();
             }
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+    }
+
+    private void EnsureSendPump()
+    {
+        if (Interlocked.CompareExchange(ref sendPumpStarted, 1, 0) == 0)
+        {
+            _ = Task.Run(() => SendPumpAsync(stopToken));
+        }
+    }
+
+    private async Task SendPumpAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                // Protocol, feedback, and probe traffic always drains ahead of
+                // input so control/pacing messages never sit behind a burst of
+                // keyboard or button events.
+                if (controlSendQueue.TryDequeue(out var control))
+                {
+                    await SendRawAsync(control, cancellationToken);
+                    continue;
+                }
+
+                if (inputSendQueue.TryDequeue(out var input))
+                {
+                    if (controlEnabled)
+                    {
+                        await SendRawAsync(input, cancellationToken);
+                    }
+                    continue;
+                }
+
+                var move = Interlocked.Exchange(ref pendingMouseMove, null);
+                if (move is not null)
+                {
+                    if (!controlEnabled)
+                    {
+                        continue;
+                    }
+
+                    var wait = 1000 / MouseMoveMaxHz -
+                        (Environment.TickCount64 - lastMouseMoveSentAt);
+                    if (wait > 0)
+                    {
+                        await Task.Delay((int)wait, cancellationToken);
+                        move = Interlocked.Exchange(ref pendingMouseMove, null) ?? move;
+                    }
+
+                    if (controlEnabled)
+                    {
+                        await SendRawAsync(move, cancellationToken);
+                        lastMouseMoveSentAt = Environment.TickCount64;
+                    }
+                    continue;
+                }
+
+                await sendPumpSignal.WaitAsync(cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (WebSocketException ex)
         {
-            if (!stop.IsCancellationRequested)
+            if (!cancellationToken.IsCancellationRequested)
             {
-                status.Text = $"Koneksi input terputus: {ex.Message}";
+                PostToUi(() =>
+                {
+                    if (!IsDisposed)
+                    {
+                        status.Text = $"Input connection lost: {ex.Message}";
+                    }
+                });
             }
         }
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    private async Task SendRawAsync(byte[] bytes, CancellationToken cancellationToken)
+    {
+        var currentSocket = socket;
+        if (currentSocket is null || currentSocket.State != WebSocketState.Open)
+        {
+            throw new WebSocketException("The screen connection is closed.");
+        }
+
+        await sendGate.WaitAsync(cancellationToken);
+        try
+        {
+            await currentSocket.SendAsync(
+                bytes,
+                WebSocketMessageType.Text,
+                endOfMessage: true,
+                cancellationToken);
+        }
+        finally
+        {
+            sendGate.Release();
+        }
+    }
+
+    private async Task FeedbackLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var currentSocket = socket;
+                if (currentSocket is not null && currentSocket.State == WebSocketState.Open)
+                {
+                    var probeId = Interlocked.Increment(ref latencyProbeId);
+                    var sentAt = Environment.TickCount64;
+                    pendingProbes[probeId] = sentAt;
+                    // Drop probes whose reply never arrived so the dictionary
+                    // stays bounded even when the Host answers only some probes.
+                    var cutoff = sentAt - 5000;
+                    foreach (var entry in pendingProbes)
+                    {
+                        if (entry.Value < cutoff)
+                        {
+                            pendingProbes.TryRemove(entry.Key, out _);
+                        }
+                    }
+                    EnqueueControlSend(JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        type = "latency-probe",
+                        id = probeId,
+                        t0 = sentAt,
+                    }));
+                    SendStreamFeedback(requestKeyFrame: false);
+                }
+
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void SendStreamFeedback(bool requestKeyFrame)
+    {
+        var pipeline = h264Pipeline;
+        var queue = pipeline?.QueueDepth ?? 0;
+        var droppedTotal = pipeline?.DroppedFrames ?? 0;
+        var previousDropped = requestKeyFrame
+            ? Volatile.Read(ref lastReportedDroppedFrames)
+            : Interlocked.Exchange(ref lastReportedDroppedFrames, droppedTotal);
+        var droppedDelta = Math.Max(0, droppedTotal - previousDropped);
+        var lastActivityAt = Volatile.Read(ref statsLastActivityAt);
+        var now = Environment.TickCount64;
+        var activityFresh = now - lastActivityAt <= FrameLagFreshMs;
+        var recvFps = now - lastActivityAt > StatsStaleMs
+            ? 0d
+            : Volatile.Read(ref measuredRecvFps);
+        var frameHostMs16 = Volatile.Read(ref latestFrameHostMs16);
+        if (frameHostMs16 <= 0 || now - Volatile.Read(ref latestFrameHostAt) > FrameLagFreshMs)
+        {
+            frameHostMs16 = 0;
+        }
+        var recentFrameAgeMs = pipeline is null
+            ? 0
+            : Math.Max(pipeline.LastFrameAgeMs, pipeline.QueueAgeMs);
+        EnqueueControlSend(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "stream-feedback",
+            rttMs = measuredRttMs,
+            recvFps = Math.Round(recvFps, 1),
+            queue,
+            dropped = droppedDelta,
+            frameAgeMs = activityFresh ? recentFrameAgeMs : 0,
+            frameHostMs = frameHostMs16,
+            requestKeyframe = requestKeyFrame,
+        }));
+    }
+
+    private void RequestKeyFrameFromHost()
+    {
+        if (Volatile.Read(ref protocolFallbackRequested) != 0)
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref lastKeyFrameRequestAt);
+        if (now - last < 250)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref lastKeyFrameRequestAt, now);
+        SendStreamFeedback(requestKeyFrame: true);
+    }
+
+    private long GetTransferBudgetBytesPerSecond()
+    {
+        var queue = h264Pipeline?.QueueDepth ?? 0;
+        if (measuredRttMs > 150 || queue >= 2)
+        {
+            return 1536L * 1024;
+        }
+
+        return measuredRttMs >= 0 && measuredRttMs <= 80
+            ? 6L * 1024 * 1024
+            : 3L * 1024 * 1024;
     }
 
     private bool TryGetNormalizedPoint(Point location, out double x, out double y)
@@ -1106,6 +1740,44 @@ internal sealed class ScreenViewerForm : Form
         0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or
         0x2D or 0x2E or 0x5B or 0x5C or 0x5D or 0x6F or 0x90 or 0xA3 or 0xA5;
 
+    private async Task HandleFrameAsync(byte[] data)
+    {
+        if (ScreenFrameProtocol.IsVideoFrame(data))
+        {
+            if (!ScreenFrameProtocol.TryReadHeader(data, out var header))
+            {
+                SetStatus("The Host video frame is invalid.");
+                return;
+            }
+            if (header.Codec != ScreenFrameProtocol.CodecH264)
+            {
+                SetStatus($"Video codec {header.Codec} is not supported.");
+                return;
+            }
+
+            if (header.CaptureTimeMs16 > 0)
+            {
+                Volatile.Write(ref latestFrameHostMs16, header.CaptureTimeMs16);
+                Volatile.Write(ref latestFrameHostAt, Environment.TickCount64);
+            }
+            activeCodec = "H.264";
+            EnsureH264Pipeline();
+            h264Pipeline?.Enqueue(
+                data,
+                ScreenFrameProtocol.HeaderSize,
+                data.Length - ScreenFrameProtocol.HeaderSize,
+                header.KeyFrame);
+        }
+        else
+        {
+            activeCodec = "JPEG";
+            await DisplayFrameAsync(data).ConfigureAwait(false);
+            statsWindowJpegFrames++;
+        }
+
+        UpdateTransferStats(data.Length);
+    }
+
     private async Task DisplayFrameAsync(byte[] data)
     {
         var next = await Task.Run(
@@ -1118,7 +1790,21 @@ internal sealed class ScreenViewerForm : Form
                     validateImageData: true);
                 return new Bitmap(image);
             },
-            stop.Token);
+            stopToken).ConfigureAwait(false);
+
+        if (!PostToUi(() => PresentFrame(next)))
+        {
+            next.Dispose();
+        }
+    }
+
+    private void PresentFrame(Bitmap next)
+    {
+        if (IsDisposed || Disposing)
+        {
+            next.Dispose();
+            return;
+        }
 
         var previous = screen.Image;
         screen.Image = next;
@@ -1140,11 +1826,200 @@ internal sealed class ScreenViewerForm : Form
         UpdateResolutionStatus();
     }
 
+    private void EnsureH264Pipeline()
+    {
+        if (Volatile.Read(ref h264Pipeline) is not null ||
+            stop.IsCancellationRequested ||
+            IsDisposed ||
+            Disposing)
+        {
+            return;
+        }
+
+        var pipeline = new H264VideoPipeline();
+        pipeline.FrameReady += OnDecodedFrame;
+        pipeline.Failed += OnDecoderFailed;
+        pipeline.KeyFrameNeeded += RequestKeyFrameFromHost;
+        if (Interlocked.CompareExchange(ref h264Pipeline, pipeline, null) is not null)
+        {
+            pipeline.Dispose();
+            return;
+        }
+        if (stop.IsCancellationRequested || IsDisposed || Disposing)
+        {
+            if (Interlocked.CompareExchange(ref h264Pipeline, null, pipeline) == pipeline)
+            {
+                pipeline.Dispose();
+            }
+        }
+    }
+
+    private void OnDecodedFrame(Bitmap bitmap)
+    {
+        if (IsDisposed || Disposing)
+        {
+            bitmap.Dispose();
+            return;
+        }
+
+        var previous = Interlocked.Exchange(ref pendingDecodedFrame, bitmap);
+        previous?.Dispose();
+        if (Interlocked.Exchange(ref decodedFramePostQueued, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(DrainDecodedFrame);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            Interlocked.Exchange(ref decodedFramePostQueued, 0);
+            Interlocked.Exchange(ref pendingDecodedFrame, null)?.Dispose();
+        }
+    }
+
+    private void DrainDecodedFrame()
+    {
+        Interlocked.Exchange(ref decodedFramePostQueued, 0);
+        var frame = Interlocked.Exchange(ref pendingDecodedFrame, null);
+        if (frame is not null)
+        {
+            PresentFrame(frame);
+            Interlocked.Increment(ref h264PresentedFrames);
+        }
+    }
+
+    private void OnDecoderFailed(string message)
+    {
+        var failures = Interlocked.Increment(ref h264Failures);
+        SetStatus($"H.264 decoder failed: {message}");
+
+        if (failures >= 2 &&
+            Interlocked.Exchange(ref protocolFallbackRequested, 1) == 0)
+        {
+            SetStatus("Switching to JPEG streaming...");
+            _ = SendScreenProtocolRequestAsync(1);
+        }
+        else
+        {
+            RequestKeyFrameFromHost();
+        }
+    }
+
+    private void SetStatus(string text)
+    {
+        PostToUi(() =>
+        {
+            if (!IsDisposed && !Disposing)
+            {
+                status.Text = text;
+            }
+        });
+    }
+
+    private bool PostToUi(Action action)
+    {
+        if (IsDisposed || Disposing)
+        {
+            return false;
+        }
+        if (InvokeRequired)
+        {
+            if (!IsHandleCreated)
+            {
+                return false;
+            }
+            try
+            {
+                BeginInvoke(action);
+                return true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+                return false;
+            }
+        }
+
+        action();
+        return true;
+    }
+
+    private void UpdateTransferStats(int bytes)
+    {
+        statsWindowBytes += bytes;
+        var now = Environment.TickCount64;
+        Volatile.Write(ref statsLastActivityAt, now);
+        if (statsWindowStarted == 0)
+        {
+            statsWindowStarted = now;
+            statsWindowPresentedBase = Interlocked.Read(ref h264PresentedFrames);
+            return;
+        }
+        var elapsed = now - statsWindowStarted;
+        if (elapsed < StatsWindowMs)
+        {
+            return;
+        }
+
+        var seconds = Math.Max(0.001, elapsed / 1000d);
+        var pipeline = h264Pipeline;
+        double fps;
+        if (activeCodec == "H.264" && pipeline is not null)
+        {
+            var presentedDelta = Math.Max(
+                0,
+                Interlocked.Read(ref h264PresentedFrames) - statsWindowPresentedBase);
+            fps = presentedDelta / seconds;
+        }
+        else
+        {
+            fps = statsWindowJpegFrames / seconds;
+        }
+
+        var mbps = statsWindowBytes * 8d / seconds / 1_000_000d;
+        Volatile.Write(ref measuredRecvFps, fps);
+        measuredMbps = mbps;
+        var details = $"Connected · {activeCodec} · ±{Math.Max(1, (int)Math.Round(fps))} fps · {mbps:F1} Mbps";
+        var queue = pipeline?.QueueDepth ?? 0;
+        var dropped = pipeline?.DroppedFrames ?? 0;
+        if (measuredRttMs >= 0)
+        {
+            details += $" · {measuredRttMs} ms";
+        }
+        if (activeCodec == "H.264")
+        {
+            details += $" · q{queue}";
+            if (dropped > 0)
+            {
+                details += $" · drop {dropped}";
+            }
+        }
+        SetStatus(details);
+        statsWindowStarted = now;
+        statsWindowBytes = 0;
+        statsWindowPresentedBase = Interlocked.Read(ref h264PresentedFrames);
+        statsWindowJpegFrames = 0;
+    }
+
+    private Task SendScreenProtocolRequestAsync(int version)
+    {
+        EnqueueControlSend(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "screen-protocol",
+            version,
+        }));
+        return Task.CompletedTask;
+    }
+
     private void UpdateResolutionStatus()
     {
         if (hostResolution.IsEmpty)
         {
-            resolutionStatus.Text = "Menunggu resolusi Host…";
+            resolutionStatus.Text = localPreview
+                ? "Waiting for the local screen..."
+                : "Waiting for the Host resolution...";
             return;
         }
 
@@ -1153,8 +2028,8 @@ internal sealed class ScreenViewerForm : Form
         resolutionStatus.Text = $"Host {hostResolution.Width}×{hostResolution.Height} · {percent}%";
         if (viewModeCombo.Tag is Label hostInfo)
         {
-            hostInfo.Text = $"Resolusi Host: {hostResolution.Width}×{hostResolution.Height}. " +
-                            $"Jendela saat ini menampilkan {percent}%.";
+            hostInfo.Text = $"Host resolution: {hostResolution.Width}×{hostResolution.Height}. " +
+                            $"The window currently shows {percent}%.";
         }
     }
 
@@ -1201,6 +2076,18 @@ internal sealed class ScreenViewerForm : Form
 
         ApplyScreenLayout();
     }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (localPreview)
+        {
+            SetWindowDisplayAffinity(Handle, 0x00000011);
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
 }
 
 internal sealed class FocusablePictureBox : PictureBox

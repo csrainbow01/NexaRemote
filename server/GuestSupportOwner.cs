@@ -87,9 +87,10 @@ public static class GuestSupportOwner
             return EqualsSegment(route[1], "support");
         }
 
-        if (route.Length == 3 && EqualsSegment(route[0], "sessions"))
+        if (route.Length == 3 && EqualsSegment(route[0], "sessions") && Guid.TryParse(route[1], out _))
         {
-            return Guid.TryParse(route[1], out _) && EqualsSegment(route[2], "end");
+            return EqualsSegment(route[2], "end") ||
+                EqualsSegment(route[2], "direct-endpoint");
         }
 
         if (route.Length == 3 &&
@@ -120,10 +121,18 @@ public static class GuestSupportOwner
                 EqualsSegment(route[2], "support");
         }
 
-        return route.Length == 3 &&
-            EqualsSegment(route[0], "sessions") &&
-            Guid.TryParse(route[1], out _) &&
-            EqualsSegment(route[2], "screen");
+        return
+            (route.Length == 3 &&
+                EqualsSegment(route[0], "sessions") &&
+                Guid.TryParse(route[1], out _) &&
+                (EqualsSegment(route[2], "screen") ||
+                    EqualsSegment(route[2], "data") ||
+                    EqualsSegment(route[2], "direct-endpoint"))) ||
+            (route.Length == 4 &&
+                EqualsSegment(route[0], "sessions") &&
+                Guid.TryParse(route[1], out _) &&
+                EqualsSegment(route[2], "direct-endpoint") &&
+                EqualsSegment(route[3], "status"));
     }
 
     private static bool EqualsSegment(string value, string expected) =>

@@ -4,24 +4,22 @@ namespace NexaRemote.App;
 
 internal sealed class SplashForm : Form
 {
-    private readonly Image? icon;
-    private readonly Image? wordmark;
+    private readonly Image? logo;
     private float progress;
 
     public SplashForm()
     {
         AutoScaleMode = AutoScaleMode.None;
-        BackColor = AppTheme.Sidebar;
-        ClientSize = new Size(430, 220);
+        BackColor = Color.FromArgb(19, 30, 48);
+        ClientSize = new Size(520, 400);
         DoubleBuffered = true;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = true;
         StartPosition = FormStartPosition.CenterScreen;
-        Text = "Nexa Remote";
+        Text = "NexaDesk";
         TopMost = true;
 
-        icon = LoadImage("NexaRemote.App.Assets.splash-icon.png");
-        wordmark = LoadImage("NexaRemote.App.Assets.splash-wordmark.png");
+        logo = LoadImage("NexaRemote.App.Assets.splash-logo.png");
 
         Paint += PaintSplash;
         Resize += (_, _) => UpdateRegion();
@@ -64,34 +62,25 @@ internal sealed class SplashForm : Form
     {
         var graphics = eventArgs.Graphics;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var background = new LinearGradientBrush(
-                   ClientRectangle,
-                   Color.FromArgb(12, 24, 43),
-                   Color.FromArgb(23, 76, 128),
-                   42f))
-        {
-            graphics.FillRectangle(background, ClientRectangle);
-        }
 
-        if (icon is not null)
+        if (logo is not null)
         {
             graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            using var iconPath = AppTheme.RoundedRect(
-                new RectangleF(32, 62, 92, 92),
-                22);
-            var state = graphics.Save();
-            graphics.SetClip(iconPath);
-            graphics.DrawImage(icon, new Rectangle(32, 62, 92, 92));
-            graphics.Restore(state);
+            graphics.DrawImage(logo, new Rectangle(110, 24, 300, 295));
         }
-
-        if (wordmark is not null)
+        else
         {
-            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            graphics.DrawImage(wordmark, new Rectangle(142, 70, 252, 92));
+            using var fallbackFont = new Font("Segoe UI", 22f, FontStyle.Bold);
+            TextRenderer.DrawText(
+                graphics,
+                "NexaDesk",
+                fallbackFont,
+                new Rectangle(0, 90, ClientSize.Width, 60),
+                Color.FromArgb(244, 248, 255),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
 
-        var track = new Rectangle(32, 182, ClientSize.Width - 64, 4);
+        var track = new Rectangle(48, 348, ClientSize.Width - 96, 4);
         using (var trackBrush = new SolidBrush(Color.FromArgb(52, 74, 104)))
         {
             graphics.FillRectangle(trackBrush, track);
@@ -121,8 +110,7 @@ internal sealed class SplashForm : Form
     {
         if (disposing)
         {
-            icon?.Dispose();
-            wordmark?.Dispose();
+            logo?.Dispose();
         }
 
         base.Dispose(disposing);

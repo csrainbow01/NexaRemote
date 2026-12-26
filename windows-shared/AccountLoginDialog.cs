@@ -12,7 +12,7 @@ public sealed class AccountLoginDialog : Form
 
     public AccountLoginDialog(bool startWithCreateAccount = false)
     {
-        Text = "Nexa Remote — Login";
+        Text = "NexaDesk — Login";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>NexaRemote.CodecSmokeTest</AssemblyName>
+    <RootNamespace>NexaRemote.CodecSmokeTest</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\windows-app\AdaptiveStreamRate.cs" Link="AdaptiveStreamRate.cs" />
+    <Compile Include="..\windows-app\MediaFoundationInterop.cs" Link="MediaFoundationInterop.cs" />
+    <Compile Include="..\windows-app\H264Codec.cs" Link="H264Codec.cs" />
+    <Compile Include="..\windows-app\H264VideoPipeline.cs" Link="H264VideoPipeline.cs" />
+    <Compile Include="..\windows-app\ScreenFrameProtocol.cs" Link="ScreenFrameProtocol.cs" />
+    <Compile Include="..\windows-app\ScreenFrameScaler.cs" Link="ScreenFrameScaler.cs" />
+  </ItemGroup>
+
+</Project>

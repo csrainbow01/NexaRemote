@@ -126,7 +126,7 @@ public static class GoogleOAuthClient
 
             if (query.TryGetValue("error", out var error))
             {
-                await WriteResponseAsync(stream, "Login Google dibatalkan. Kembali ke Nexa Remote.", "200 OK", cancellationToken);
+                await WriteResponseAsync(stream, "Login Google dibatalkan. Kembali ke NexaDesk.", "200 OK", cancellationToken);
                 throw new InvalidOperationException($"Google menolak login: {error}");
             }
 
@@ -138,7 +138,7 @@ public static class GoogleOAuthClient
 
             await WriteResponseAsync(
                 stream,
-                "Otorisasi Google diterima. Kembali ke Nexa Remote untuk menyelesaikan login.",
+                "Otorisasi Google diterima. Kembali ke NexaDesk untuk menyelesaikan login.",
                 "200 OK",
                 cancellationToken);
             return code;
@@ -165,7 +165,7 @@ public static class GoogleOAuthClient
         CancellationToken cancellationToken)
     {
         var body = Encoding.UTF8.GetBytes(
-            $"<!doctype html><html><meta charset=\"utf-8\"><title>Nexa Remote</title><body>{message}</body></html>");
+            $"<!doctype html><html><meta charset=\"utf-8\"><title>NexaDesk</title><body>{message}</body></html>");
         var header = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
         await stream.WriteAsync(header, cancellationToken);

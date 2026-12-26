@@ -23,7 +23,7 @@ public partial class Form1 : Form
     public Form1()
     {
         InitializeComponent();
-        Text = "Nexa Remote Controller";
+        Text = "NexaDesk Controller";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(640, 560);
         ClientSize = new Size(760, 650);
@@ -53,7 +53,7 @@ public partial class Form1 : Form
             Dock = DockStyle.Fill,
             Font = new Font("Segoe UI Semibold", 22, FontStyle.Bold),
             ForeColor = Color.FromArgb(32, 40, 58),
-            Text = "Nexa Remote",
+            Text = "NexaDesk",
             TextAlign = ContentAlignment.MiddleLeft,
         }, 0, 0);
 
@@ -89,7 +89,7 @@ public partial class Form1 : Form
             AutoSize = true,
             ForeColor = Color.FromArgb(112, 121, 139),
             Location = new Point(18, 45),
-            Text = "Login ke server akun Nexa Remote.",
+            Text = "Login ke server akun NexaDesk.",
         });
         accountStatus = new Label
         {
@@ -297,7 +297,7 @@ public partial class Form1 : Form
         {
             accountStatus.Text = "Server tidak terjangkau";
             MessageBox.Show(this,
-                $"Tidak dapat terhubung ke server Nexa Remote.\n{ex.Message}",
+                $"Tidak dapat terhubung ke server NexaDesk.\n{ex.Message}",
                 "Server tidak tersedia", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (TaskCanceledException ex)

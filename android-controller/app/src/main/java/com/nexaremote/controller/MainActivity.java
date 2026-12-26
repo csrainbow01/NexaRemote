@@ -34,7 +34,7 @@ public final class MainActivity extends Activity {
         content.setBackgroundColor(0xfff5f7fb);
 
         TextView heading = new TextView(this);
-        heading.setText("Nexa Remote");
+        heading.setText("NexaDesk");
         heading.setTextColor(ink);
         heading.setTextSize(26);
         heading.setTypeface(null, android.graphics.Typeface.BOLD);

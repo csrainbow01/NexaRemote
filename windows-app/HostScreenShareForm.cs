@@ -7,11 +7,24 @@ internal sealed class HostScreenShareForm : Form
     private readonly Label shareStatus;
     private readonly Label controlStatus;
     private readonly Button controlButton;
+    private readonly Button transferButton;
+    private readonly Label fileStatus = null!;
     private readonly Action stop;
     private readonly Func<CancellationToken, Task>? trustController;
     private readonly Button? trustButton;
     private readonly Label? trustNote;
+    private readonly bool autoControl;
+    private readonly bool viewOnly;
+    private readonly bool startHidden;
+    private readonly bool localSession;
+    private readonly bool transferOnly;
+    private bool HideControlControls => autoControl || viewOnly || transferOnly;
     private HostShareConnection? connection;
+    private SessionDataChannel? dataChannel;
+    private FileTransferForm? transferForm;
+    private ClipboardFileSync? clipboardSync;
+    private bool pendingTransferShow;
+    private bool fileTransferUnavailable;
     private bool controlEnabled;
     private bool controlRequestPending;
     private bool trustRequestPending;
@@ -19,23 +32,36 @@ internal sealed class HostScreenShareForm : Form
     private NotifyIcon? controlTrayIcon;
     private ContextMenuStrip? controlTrayMenu;
     private ToolStripMenuItem? trustTrayItem;
+    private ToolStripMenuItem? revokeTrayItem;
+    private ToolStripMenuItem? fileTrayItem;
     private Form? minimizedOwner;
     private FormWindowState ownerStateBeforeControl;
+    private int stopSignaled;
 
     public HostScreenShareForm(
         string controllerName,
         Action stop,
-        Func<CancellationToken, Task>? trustController = null)
+        Func<CancellationToken, Task>? trustController = null,
+        bool autoControl = false,
+        bool viewOnly = false,
+        bool startHidden = false,
+        bool localSession = false,
+        bool transferOnly = false)
     {
         this.stop = stop;
         this.trustController = trustController;
-        Text = "Nexa Remote - Berbagi Layar";
+        this.autoControl = autoControl;
+        this.viewOnly = viewOnly;
+        this.startHidden = startHidden;
+        this.localSession = localSession;
+        this.transferOnly = transferOnly;
+        Text = transferOnly ? "NexaDesk - File Transfer" : "NexaDesk - Screen Sharing";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = true;
         ShowInTaskbar = true;
-        ClientSize = new Size(520, 300);
+        ClientSize = new Size(520, transferOnly ? 264 : 340);
         BackColor = Color.FromArgb(245, 247, 251);
         Font = AppFonts.Create(10f);
 
@@ -44,38 +70,48 @@ internal sealed class HostScreenShareForm : Form
             AutoSize = true,
             Font = AppFonts.CreateSemibold(12f),
             Location = new Point(20, 18),
-            Text = "Berbagi layar sedang aktif",
+            Text = transferOnly ? "File transfer is active" : "Screen sharing is active",
         });
         Controls.Add(new Label
         {
             AutoSize = true,
             Location = new Point(20, 50),
             MaximumSize = new Size(480, 0),
-            Text = $"Layar utama dibagikan kepada {controllerName}. Tutup jendela ini untuk menghentikannya.",
+            Text = transferOnly
+                ? $"Files can be exchanged with {controllerName}. Close this window to stop the session."
+                : $"The main screen is shared with {controllerName}. Close this window to stop sharing.",
         });
         shareStatus = new Label
         {
             AutoSize = true,
             ForeColor = Color.FromArgb(84, 99, 130),
             Location = new Point(20, 92),
-            Text = "Menghubungkan ke Controller…",
+            Text = "Connecting to the Controller...",
         };
         Controls.Add(shareStatus);
 
-        Controls.Add(new Label
+        if (!transferOnly)
         {
-            AutoSize = true,
-            Font = AppFonts.CreateSemibold(10f),
-            Location = new Point(20, 124),
-            Text = "Kendali keyboard & mouse",
-        });
+            Controls.Add(new Label
+            {
+                AutoSize = true,
+                Font = AppFonts.CreateSemibold(10f),
+                Location = new Point(20, 124),
+                Text = "Keyboard & mouse control",
+            });
+        }
         controlStatus = new Label
         {
             AutoSize = false,
             ForeColor = Color.FromArgb(84, 99, 130),
             Location = new Point(20, 146),
             Size = new Size(330, 44),
-            Text = "Nonaktif. Controller hanya dapat melihat layar.",
+            Visible = !transferOnly,
+            Text = autoControl
+                ? "Control starts automatically when the Controller connects."
+                : viewOnly
+                    ? "View only. Control is off for this session."
+                    : "Off. The Controller can only view the screen.",
         };
         Controls.Add(controlStatus);
         controlButton = new Button
@@ -83,17 +119,18 @@ internal sealed class HostScreenShareForm : Form
             Enabled = false,
             Location = new Point(360, 142),
             Size = new Size(140, 36),
-            Text = "Izinkan kendali",
+            Text = "Allow control",
+            Visible = !HideControlControls,
         };
         controlButton.Click += async (_, _) => await ToggleControlAsync();
         Controls.Add(controlButton);
-        if (trustController is not null)
+        if (trustController is not null && !HideControlControls && !transferOnly)
         {
             trustButton = new Button
             {
                 Location = new Point(360, 196),
                 Size = new Size(140, 34),
-                Text = "Percayai Controller",
+                Text = "Trust Controller",
             };
             trustButton.Click += async (_, _) => await TrustControllerAsync();
             Controls.Add(trustButton);
@@ -110,25 +147,62 @@ internal sealed class HostScreenShareForm : Form
             Controls.Add(trustNote);
         }
 
-        Controls.Add(new Label
+        if (!transferOnly)
         {
+            Controls.Add(new Label
+            {
+                AutoSize = false,
+                ForeColor = Color.FromArgb(112, 121, 139),
+                Location = new Point(20, 186),
+                Size = new Size(330, 54),
+                Text = startHidden
+                    ? "Permission applies only to this session. The sharing window stays in the " +
+                      "system tray during the session so it does not cover the screen."
+                    : "Permission applies only to this session. While control is active, this window " +
+                      "is hidden so it does not block the screen; reopen it from the tray icon.",
+            });
+        }
+        transferButton = new Button
+        {
+            Enabled = false,
+            Location = transferOnly ? new Point(20, 164) : new Point(20, 248),
+            Size = new Size(150, 34),
+            Text = "File Transfer",
+        };
+        transferButton.Click += (_, _) => ShowFileTransfer();
+        Controls.Add(transferButton);
+        fileStatus = new Label
+        {
+            AutoEllipsis = true,
             AutoSize = false,
             ForeColor = Color.FromArgb(112, 121, 139),
-            Location = new Point(20, 196),
-            Size = new Size(330, 58),
-            Text = "Izin hanya berlaku untuk sesi ini. Saat kendali aktif, jendela ini " +
-                   "disembunyikan agar tidak menghalangi layar; buka kembali dari ikon tray.",
-        });
+            Location = transferOnly ? new Point(20, 208) : new Point(20, 292),
+            Size = new Size(480, 18),
+            Text = "Preparing the file transfer channel…",
+        };
+        Controls.Add(fileStatus);
 
         var stopButton = new Button
         {
-            Location = new Point(360, 248),
+            Location = transferOnly ? new Point(360, 164) : new Point(360, 248),
             Size = new Size(140, 34),
-            Text = "Hentikan",
+            Text = "Stop",
         };
         stopButton.Click += (_, _) => Close();
         Controls.Add(stopButton);
-        FormClosing += (_, _) => stop();
+        FormClosing += (_, _) => RequestStop();
+        if (startHidden)
+        {
+            ShowInTaskbar = false;
+            _ = Handle;
+            ShowTrayIcon(
+                transferOnly ? "File transfer session active" : "Screen sharing is active",
+                transferOnly
+                    ? $"File transfer session with {controllerName}. Click the tray icon to open the file transfer window or stop the session."
+                    : HideControlControls
+                        ? $"Sharing this PC's screen with {controllerName}. Click the tray icon to view status or stop sharing."
+                        : $"Sharing this PC's screen with {controllerName}. Click the tray icon to allow control or stop sharing.");
+        }
     }
 
     public void AttachConnection(HostShareConnection shareConnection)
@@ -136,7 +210,154 @@ internal sealed class HostScreenShareForm : Form
         connection = shareConnection;
         connection.ControlStateChanged += HandleControlStateChanged;
         connection.StatusMessage += HandleStatusMessage;
-        controlButton.Enabled = true;
+        controlButton.Enabled = !HideControlControls;
+        if (connection.ControlEnabled)
+        {
+            HandleControlStateChanged(enabled: true);
+        }
+    }
+
+    public void AttachDataChannel(SessionDataChannel channel)
+    {
+        if (IsDisposed || Disposing)
+        {
+            channel.Dispose();
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            // View-mode sessions attach the data channel from an async
+            // continuation; the FileTransferForm and its UI-bound session
+            // context must be created on the form's UI thread.
+            if (IsHandleCreated)
+            {
+                try
+                {
+                    BeginInvoke(() => AttachDataChannel(channel));
+                    return;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                {
+                }
+            }
+
+            channel.Dispose();
+            return;
+        }
+
+        if (dataChannel is not null)
+        {
+            return;
+        }
+
+        dataChannel = channel;
+        fileTransferUnavailable = false;
+        channel.Closed += HandleDataChannelClosed;
+        transferButton.Enabled = true;
+        fileStatus.Text = "File transfer is ready.";
+        Func<long>? budgetProvider = connection is null
+            ? null
+            : connection.GetSuggestedTransferBudgetBytesPerSecond;
+        transferForm = new FileTransferForm(
+            channel,
+            "Controller",
+            budgetProvider,
+            autoAcceptOffers: transferOnly);
+        if (!localSession)
+        {
+            // The Host announces its current clipboard once the channel is up so
+            // files copied before the session can be pasted on the Controller.
+            clipboardSync = new ClipboardFileSync(transferForm.Session, SetFileStatus);
+            clipboardSync.Start(announceCurrent: true);
+        }
+
+        if (pendingTransferShow)
+        {
+            pendingTransferShow = false;
+            transferForm.ShowWindow();
+        }
+    }
+
+    public bool ShowFileTransfer()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return false;
+        }
+
+        if (transferForm is not null && !transferForm.IsDisposed)
+        {
+            pendingTransferShow = false;
+            transferForm.ShowWindow();
+            return true;
+        }
+
+        if (fileTransferUnavailable)
+        {
+            return false;
+        }
+
+        pendingTransferShow = true;
+        fileStatus.Text = "Preparing the file transfer window…";
+        return false;
+    }
+
+    public string FileTransferStatus => fileStatus.Text;
+
+    public void SetFileTransferUnavailable(string message)
+    {
+        pendingTransferShow = false;
+        fileTransferUnavailable = true;
+        SetFileStatus(message);
+    }
+
+    public void SetFileStatus(string value)
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+        if (InvokeRequired)
+        {
+            if (IsHandleCreated)
+            {
+                BeginInvoke(() => SetFileStatus(value));
+            }
+            return;
+        }
+
+        if (value.StartsWith("File transfer is unavailable", StringComparison.Ordinal) ||
+            value.StartsWith("File transfer is turned off", StringComparison.Ordinal))
+        {
+            pendingTransferShow = false;
+            fileTransferUnavailable = true;
+        }
+
+        fileStatus.Text = value;
+    }
+
+    private void HandleDataChannelClosed()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+        if (InvokeRequired)
+        {
+            if (IsHandleCreated)
+            {
+                BeginInvoke(new Action(HandleDataChannelClosed));
+            }
+            return;
+        }
+
+        clipboardSync?.Dispose();
+        clipboardSync = null;
+        pendingTransferShow = false;
+        fileTransferUnavailable = true;
+        transferButton.Enabled = false;
+        fileStatus.Text = "The file transfer channel is closed.";
     }
 
     protected override void Dispose(bool disposing)
@@ -150,6 +371,17 @@ internal sealed class HostScreenShareForm : Form
                 connection = null;
             }
 
+            if (dataChannel is not null)
+            {
+                dataChannel.Closed -= HandleDataChannelClosed;
+                dataChannel.Dispose();
+                dataChannel = null;
+            }
+
+            clipboardSync?.Dispose();
+            clipboardSync = null;
+            transferForm?.Shutdown();
+            transferForm = null;
             controlTrayIcon?.Dispose();
             controlTrayIcon = null;
             controlTrayMenu?.Dispose();
@@ -162,10 +394,20 @@ internal sealed class HostScreenShareForm : Form
 
     public void SetStatus(string value)
     {
-        if (!IsDisposed)
+        if (IsDisposed || Disposing)
         {
-            shareStatus.Text = value;
+            return;
         }
+        if (InvokeRequired)
+        {
+            if (IsHandleCreated)
+            {
+                BeginInvoke(() => SetStatus(value));
+            }
+            return;
+        }
+
+        shareStatus.Text = value;
     }
 
     private async Task ToggleControlAsync()
@@ -180,15 +422,15 @@ internal sealed class HostScreenShareForm : Form
         controlButton.Enabled = false;
         controlStatus.ForeColor = Color.FromArgb(84, 99, 130);
         controlStatus.Text = enable
-            ? "Mengaktifkan kendali…"
-            : "Mencabut kendali…";
+            ? "Enabling control..."
+            : "Revoking control...";
         try
         {
             await connection.RequestControlAsync(enable, CancellationToken.None);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Net.WebSockets.WebSocketException)
         {
-            controlStatus.Text = $"Permintaan kendali gagal: {ex.Message}";
+            controlStatus.Text = $"The control request failed: {ex.Message}";
             controlButton.Enabled = true;
         }
         finally
@@ -207,7 +449,7 @@ internal sealed class HostScreenShareForm : Form
 
         trustRequestPending = true;
         trustButton.Enabled = false;
-        trustButton.Text = "Menyimpan…";
+        trustButton.Text = "Saving...";
         if (trustNote is not null)
         {
             trustNote.Text = string.Empty;
@@ -225,9 +467,9 @@ internal sealed class HostScreenShareForm : Form
         {
             MessageBox.Show(
                 Visible ? this : null,
-                $"Tidak dapat mempercayai Controller: {ex.Message}" +
-                "\n\nCoba lagi, atau periksa koneksi server.",
-                "Percayai Controller",
+                $"Could not trust the Controller: {ex.Message}" +
+                "\n\nTry again, or check the server connection.",
+                "Trust Controller",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
         }
@@ -237,29 +479,29 @@ internal sealed class HostScreenShareForm : Form
             if (succeeded)
             {
                 trustSaved = true;
-                trustButton.Text = "Controller terpercaya";
+                trustButton.Text = "Controller trusted";
                 trustButton.Enabled = false;
                 if (trustNote is not null)
                 {
-                    trustNote.Text = "Tersimpan di Kontrol Terpercaya.";
+                    trustNote.Text = "Saved to Trusted Control.";
                 }
                 if (trustTrayItem is not null)
                 {
-                    trustTrayItem.Text = "Controller terpercaya";
+                    trustTrayItem.Text = "Controller trusted";
                     trustTrayItem.Enabled = false;
                 }
                 if (controlTrayIcon is { Visible: true })
                 {
                     controlTrayIcon.ShowBalloonTip(
                         4000,
-                        "Controller terpercaya",
-                        "Controller ini sekarang dapat menyetujui sesi tampilan berikutnya secara otomatis.",
+                        "Controller trusted",
+                        "This Controller can now have later view sessions approved automatically.",
                         ToolTipIcon.Info);
                 }
             }
             else
             {
-                trustButton.Text = "Percayai Controller";
+                trustButton.Text = "Trust Controller";
                 trustButton.Enabled = true;
             }
         }
@@ -267,28 +509,32 @@ internal sealed class HostScreenShareForm : Form
 
     private async Task RevokeControlFromTrayAsync()
     {
-        RestoreFromControlHide();
         if (connection is null || controlRequestPending)
         {
             return;
         }
 
+        var enable = !controlEnabled;
         controlRequestPending = true;
         controlButton.Enabled = false;
         controlStatus.ForeColor = Color.FromArgb(84, 99, 130);
-        controlStatus.Text = "Mencabut kendali…";
+        controlStatus.Text = enable ? "Enabling control..." : "Revoking control...";
         try
         {
-            await connection.RequestControlAsync(false, CancellationToken.None);
+            await connection.RequestControlAsync(enable, CancellationToken.None);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Net.WebSockets.WebSocketException)
         {
-            controlStatus.Text = $"Permintaan kendali gagal: {ex.Message}";
+            controlStatus.Text = $"The control request failed: {ex.Message}";
             controlButton.Enabled = true;
         }
         finally
         {
             controlRequestPending = false;
+            if (!IsDisposed && IsHandleCreated)
+            {
+                UpdateTrayMenu();
+            }
         }
     }
 
@@ -308,19 +554,32 @@ internal sealed class HostScreenShareForm : Form
         }
 
         controlEnabled = enabled;
-        controlButton.Enabled = true;
-        controlButton.Text = enabled ? "Cabut kendali" : "Izinkan kendali";
+        controlButton.Enabled = !HideControlControls;
+        if (!HideControlControls)
+        {
+            controlButton.Text = enabled ? "Revoke control" : "Allow control";
+        }
         controlStatus.ForeColor = enabled
             ? Color.FromArgb(178, 34, 34)
             : Color.FromArgb(84, 99, 130);
         controlStatus.Text = enabled
-            ? "AKTIF. Controller dapat mengendalikan keyboard dan mouse perangkat ini."
-            : "Nonaktif. Controller hanya dapat melihat layar.";
+            ? "ACTIVE. The Controller can use this device's keyboard and mouse."
+            : autoControl
+                ? "Control is off for this session."
+                : viewOnly
+                    ? "View only. The Controller can only view the screen."
+                    : "Off. The Controller can only view the screen.";
 
         if (enabled)
         {
             MinimizeOwnerWindow();
-            ShowControlTrayIcon();
+            ShowTrayIcon(
+                "Control active",
+                autoControl
+                    ? "The sharing window stays in the tray so it does not cover the screen. " +
+                        "Click the tray icon to view or stop the session."
+                    : "The sharing window stays in the tray so it does not cover the screen. " +
+                        "Click the tray icon to revoke control or stop the session.");
             if (Visible)
             {
                 Hide();
@@ -328,9 +587,20 @@ internal sealed class HostScreenShareForm : Form
         }
         else
         {
-            HideControlTrayIcon();
+            if (!startHidden)
+            {
+                HideControlTrayIcon();
+            }
+
             RestoreOwnerWindow();
-            RestoreFromControlHide();
+            if (!startHidden)
+            {
+                RestoreFromControlHide();
+            }
+            else
+            {
+                UpdateTrayMenu();
+            }
         }
     }
 
@@ -365,46 +635,121 @@ internal sealed class HostScreenShareForm : Form
         minimizedOwner = null;
     }
 
-    private void ShowControlTrayIcon()
+    private void EnsureTrayIcon()
     {
+        if (controlTrayIcon is not null)
+        {
+            return;
+        }
+
+        controlTrayMenu = new ContextMenuStrip();
+        controlTrayMenu.Items.Add(
+            transferOnly ? "Show file transfer window" : "Show sharing window",
+            null,
+            (_, _) => ShowTrayWindow());
+        if (!transferOnly)
+        {
+            // The transfer-only window's first menu entry already opens File Transfer.
+            fileTrayItem = new ToolStripMenuItem("File Transfer…", null, (_, _) =>
+            {
+                if (!ShowFileTransfer())
+                {
+                    ShowSharingWindow();
+                }
+                UpdateTrayMenu();
+            });
+            controlTrayMenu.Items.Add(fileTrayItem);
+        }
+        revokeTrayItem = new ToolStripMenuItem("Revoke control", null, async (_, _) =>
+            await RevokeControlFromTrayAsync());
+        controlTrayMenu.Items.Add(revokeTrayItem);
+        if (trustController is not null && !HideControlControls)
+        {
+            trustTrayItem = new ToolStripMenuItem(
+                "Trust Controller",
+                null,
+                async (_, _) => await TrustControllerAsync());
+            controlTrayMenu.Items.Add(trustTrayItem);
+        }
+
+        controlTrayMenu.Items.Add(new ToolStripSeparator());
+        controlTrayMenu.Items.Add("Stop session", null, (_, _) => StopFromTray());
+        controlTrayMenu.Opening += (_, _) => UpdateTrayMenu();
+        controlTrayIcon = new NotifyIcon
+        {
+            ContextMenuStrip = controlTrayMenu,
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
+            Text = "NexaDesk · Screen sharing",
+            Visible = false,
+        };
+        if (transferOnly)
+        {
+            controlTrayIcon.Text = "NexaDesk - File transfer";
+        }
+        controlTrayIcon.DoubleClick += (_, _) => ShowTrayWindow();
+    }
+
+    private void ShowTrayWindow()
+    {
+        if (transferOnly && ShowFileTransfer())
+        {
+            return;
+        }
+        ShowSharingWindow();
+    }
+
+    private void UpdateTrayMenu()
+    {
+        if (controlTrayIcon is not null)
+        {
+            controlTrayIcon.Text = controlEnabled
+                ? "NexaDesk - Control active"
+                : "NexaDesk - Screen sharing";
+            if (transferOnly)
+            {
+                controlTrayIcon.Text = "NexaDesk - File transfer";
+            }
+        }
+
+        if (revokeTrayItem is not null)
+        {
+            revokeTrayItem.Text = controlEnabled ? "Revoke control" : "Allow control";
+            revokeTrayItem.Visible = !HideControlControls;
+            revokeTrayItem.Enabled = !controlRequestPending;
+        }
+
+        if (trustTrayItem is not null)
+        {
+            trustTrayItem.Text = trustSaved ? "Controller trusted" : "Trust Controller";
+            trustTrayItem.Enabled = !trustSaved && !trustRequestPending;
+        }
+
+        if (fileTrayItem is not null)
+        {
+            fileTrayItem.Enabled =
+                (transferForm is not null && !transferForm.IsDisposed) ||
+                !fileTransferUnavailable;
+        }
+    }
+
+    private void ShowTrayIcon(string? balloonTitle, string? balloonText)
+    {
+        EnsureTrayIcon();
+        UpdateTrayMenu();
         if (controlTrayIcon is null)
         {
-            controlTrayMenu = new ContextMenuStrip();
-            controlTrayMenu.Items.Add("Tampilkan jendela berbagi", null, (_, _) =>
-                RestoreFromControlHide());
-            controlTrayMenu.Items.Add("Cabut kendali", null, async (_, _) =>
-                await RevokeControlFromTrayAsync());
-            if (trustController is not null)
-            {
-                trustTrayItem = new ToolStripMenuItem(
-                    trustSaved ? "Controller terpercaya" : "Percayai Controller",
-                    null,
-                    async (_, _) => await TrustControllerAsync())
-                {
-                    Enabled = !trustSaved,
-                };
-                controlTrayMenu.Items.Add(trustTrayItem);
-            }
-            controlTrayMenu.Items.Add(new ToolStripSeparator());
-            controlTrayMenu.Items.Add("Hentikan sesi", null, (_, _) => Close());
-
-            controlTrayIcon = new NotifyIcon
-            {
-                ContextMenuStrip = controlTrayMenu,
-                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
-                Text = "Nexa Remote · Kendali aktif",
-                Visible = true,
-            };
-            controlTrayIcon.DoubleClick += (_, _) => RestoreFromControlHide();
+            return;
         }
 
         controlTrayIcon.Visible = true;
-        controlTrayIcon.ShowBalloonTip(
-            4000,
-            "Kendali aktif",
-            "Jendela berbagi disembunyikan agar layar tidak terhalang. " +
-            "Klik ikon tray untuk mencabut kendali atau menghentikan sesi.",
-            ToolTipIcon.Info);
+        if (!string.IsNullOrEmpty(balloonTitle))
+        {
+            controlTrayIcon.ShowBalloonTip(
+                4000,
+                balloonTitle,
+                balloonText ?? string.Empty,
+                ToolTipIcon.Info);
+        }
     }
 
     private void HideControlTrayIcon()
@@ -415,14 +760,26 @@ internal sealed class HostScreenShareForm : Form
         }
     }
 
-    private void RestoreFromControlHide()
+    public void ShowSharingWindow()
     {
         if (IsDisposed || Disposing)
         {
             return;
         }
+        if (InvokeRequired)
+        {
+            if (IsHandleCreated)
+            {
+                BeginInvoke(new Action(ShowSharingWindow));
+            }
+            return;
+        }
 
         RestoreOwnerWindow();
+        if (!ShowInTaskbar)
+        {
+            ShowInTaskbar = true;
+        }
         Show();
         if (WindowState == FormWindowState.Minimized)
         {
@@ -430,6 +787,51 @@ internal sealed class HostScreenShareForm : Form
         }
         Activate();
         BringToFront();
+    }
+
+    private void RestoreFromControlHide() => ShowSharingWindow();
+
+    private void RequestStop()
+    {
+        if (Interlocked.Exchange(ref stopSignaled, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            stop();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void StopFromTray()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+        if (InvokeRequired)
+        {
+            if (IsHandleCreated)
+            {
+                BeginInvoke(new Action(StopFromTray));
+            }
+            return;
+        }
+
+        RequestStop();
+        HideControlTrayIcon();
+        if (Visible)
+        {
+            Close();
+        }
+        else
+        {
+            shareStatus.Text = "Stopping the session...";
+        }
     }
 
     private void HandleStatusMessage(string message)
@@ -448,12 +850,16 @@ internal sealed class HostScreenShareForm : Form
         }
 
         var isWarning =
+            message.Contains("ignored", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("unavailable", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("diabaikan", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("gagal", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("tidak valid", StringComparison.OrdinalIgnoreCase);
         if (controlEnabled && isWarning && controlTrayIcon is { Visible: true })
         {
-            controlTrayIcon.ShowBalloonTip(4000, "Nexa Remote", message, ToolTipIcon.Warning);
+            controlTrayIcon.ShowBalloonTip(4000, "NexaDesk", message, ToolTipIcon.Warning);
             return;
         }
 

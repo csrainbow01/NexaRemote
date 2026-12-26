@@ -14,6 +14,7 @@
 **/bin/
 **/obj/
 **/artifacts/
+/drivers/dist/
 **/.gradle/
 **/build/
 **/local.properties

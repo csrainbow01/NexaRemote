@@ -67,12 +67,12 @@ internal sealed class AppUpdateClient : IDisposable
 
         var updateDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "NexaRemote",
+            "NexaDesk",
             "Updates");
         Directory.CreateDirectory(updateDirectory);
         var installerPath = Path.Combine(
             updateDirectory,
-            $"NexaRemoteSetup-build-{manifest.BuildNumber}.exe");
+            $"NexaDeskSetup-build-{manifest.BuildNumber}.exe");
         var temporaryPath = Path.Combine(updateDirectory, $"{Guid.NewGuid():N}.download");
         var expectedBytes = response.Content.Headers.ContentLength;
         var completed = false;
@@ -213,7 +213,7 @@ internal sealed class AppUpdateClient : IDisposable
             downloadUri.UserInfo.Length != 0 ||
             !string.Equals(
                 downloadUri.AbsolutePath,
-                $"{InstallerPathPrefix}NexaRemoteSetup-build-{manifest.BuildNumber}.exe",
+                $"{InstallerPathPrefix}NexaDeskSetup-build-{manifest.BuildNumber}.exe",
                 StringComparison.Ordinal))
         {
             throw new InvalidDataException("The update manifest points to an untrusted installer location.");

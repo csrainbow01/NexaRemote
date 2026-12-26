@@ -1,0 +1,31 @@
+#include <verrsrc.h>
+#include "version_gen.h"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION NEXADESK_VER_COMMA
+ PRODUCTVERSION NEXADESK_VER_COMMA
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE VFT2_DRV_DISPLAY
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "NexaDesk\0"
+            VALUE "FileDescription",  "NexaDesk Virtual Display Adapter Driver\0"
+            VALUE "FileVersion",      NEXADESK_VER_STR "\0"
+            VALUE "InternalName",     "NexaDeskIdd.dll\0"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 NexaDesk. Portions (c) 2026 yahaa and vdisplay-idd contributors (MIT).\0"
+            VALUE "OriginalFilename", "NexaDeskIdd.dll\0"
+            VALUE "ProductName",      "NexaDesk Virtual Display Adapter\0"
+            VALUE "ProductVersion",   NEXADESK_VER_STR "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

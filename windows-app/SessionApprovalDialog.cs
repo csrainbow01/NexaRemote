@@ -9,7 +9,7 @@ internal sealed class SessionApprovalDialog : Form
 
     public SessionApprovalDialog(RemoteApiClient.PendingSessionResponse session)
     {
-        Text = "Permintaan koneksi";
+        Text = "Connection request";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -25,8 +25,8 @@ internal sealed class SessionApprovalDialog : Form
             Location = new Point(24, 20),
             Size = new Size(450, 30),
             Text = session.FullAccessRequested
-                ? $"{session.ControllerName} meminta akses penuh ke layar ini"
-                : $"{session.ControllerName} meminta untuk melihat layar ini",
+                ? $"{session.ControllerName} is requesting full access to this screen"
+                : $"{session.ControllerName} is requesting to view this screen",
         });
         Controls.Add(new Label
         {
@@ -34,14 +34,14 @@ internal sealed class SessionApprovalDialog : Form
             ForeColor = Color.FromArgb(84, 99, 130),
             Location = new Point(24, 62),
             Size = new Size(450, 60),
-            Text = $"Fingerprint Controller:\n{session.ControllerFingerprint}",
+            Text = $"Controller fingerprint:\n{session.ControllerFingerprint}",
         });
         trustController = new CheckBox
         {
             AutoSize = false,
             Location = new Point(24, 132),
             Size = new Size(450, 56),
-            Text = "Percayai Controller ini di Host ini. Permintaan tampilan berikutnya akan disetujui otomatis sampai izin dicabut.",
+            Text = "Trust this Controller on this Host. Later view requests are approved automatically until trust is revoked.",
         };
         Controls.Add(trustController);
         fullAccess = new CheckBox
@@ -50,7 +50,7 @@ internal sealed class SessionApprovalDialog : Form
             Checked = session.FullAccessRequested,
             Location = new Point(24, 194),
             Size = new Size(450, 56),
-            Text = "Berikan akses penuh untuk sesi ini (tampilan + kendali keyboard/mouse).",
+            Text = "Grant full access for this session (viewing + keyboard/mouse control).",
         };
         Controls.Add(fullAccess);
         Controls.Add(new Label
@@ -59,7 +59,7 @@ internal sealed class SessionApprovalDialog : Form
             ForeColor = Color.FromArgb(112, 121, 139),
             Location = new Point(24, 254),
             Size = new Size(450, 40),
-            Text = "Akses penuh hanya berlaku untuk sesi ini dan berakhir saat sesi berhenti. Host tetap dapat mencabut kendali kapan saja.",
+            Text = "Full access applies only to this session and ends when the session stops. The Host can revoke control at any time.",
         });
 
         var rejectButton = new Button
@@ -67,14 +67,14 @@ internal sealed class SessionApprovalDialog : Form
             DialogResult = DialogResult.No,
             Location = new Point(268, 316),
             Size = new Size(100, 36),
-            Text = "Tolak",
+            Text = "Decline",
         };
         var approveButton = new Button
         {
             DialogResult = DialogResult.Yes,
             Location = new Point(376, 316),
             Size = new Size(100, 36),
-            Text = "Setujui",
+            Text = "Approve",
         };
         Controls.Add(rejectButton);
         Controls.Add(approveButton);

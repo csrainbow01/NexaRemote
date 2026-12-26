@@ -22,7 +22,7 @@ public partial class Form1 : Form
     public Form1()
     {
         InitializeComponent();
-        Text = "Nexa Remote Host";
+        Text = "NexaDesk Host";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(620, 600);
         ClientSize = new Size(720, 700);
@@ -49,7 +49,7 @@ public partial class Form1 : Form
             Dock = DockStyle.Fill,
             Font = new Font("Segoe UI Semibold", 22, FontStyle.Bold),
             ForeColor = Color.FromArgb(32, 40, 58),
-            Text = "Nexa Remote Host",
+            Text = "NexaDesk Host",
             TextAlign = ContentAlignment.MiddleLeft,
         }, 0, 0);
 
@@ -272,7 +272,7 @@ public partial class Form1 : Form
         {
             accountStatus.Text = "Server tidak terjangkau";
             MessageBox.Show(this,
-                $"Tidak dapat terhubung ke server Nexa Remote.\n{ex.Message}",
+                $"Tidak dapat terhubung ke server NexaDesk.\n{ex.Message}",
                 "Server tidak tersedia", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (TaskCanceledException ex)

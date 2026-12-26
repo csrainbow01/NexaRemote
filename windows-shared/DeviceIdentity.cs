@@ -13,14 +13,15 @@ public enum DeviceKeyRole
 [SupportedOSPlatform("windows")]
 public sealed record DeviceIdentity(string Fingerprint, string PublicKey)
 {
+    // Each PC has exactly one device identity that acts as both host and controller.
+    // The legacy Host key name is reused so upgrades keep the existing registration
+    // instead of enrolling a second device.
+    private const string UnifiedKeyName = "NexaRemote.Windows.Host.DeviceIdentity";
+
     public static DeviceIdentity LoadOrCreate(DeviceKeyRole role)
     {
-        var keyName = role switch
-        {
-            DeviceKeyRole.Host => "NexaRemote.Windows.Host.DeviceIdentity",
-            DeviceKeyRole.Controller => "NexaRemote.Windows.Controller.DeviceIdentity",
-            _ => throw new ArgumentOutOfRangeException(nameof(role)),
-        };
+        _ = role;
+        const string keyName = UnifiedKeyName;
         using var key = CngKey.Exists(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider)
             ? CngKey.Open(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider)
             : CngKey.Create(
@@ -47,12 +48,8 @@ public sealed record DeviceIdentity(string Fingerprint, string PublicKey)
         string resource,
         byte[] challenge)
     {
-        var keyName = role switch
-        {
-            DeviceKeyRole.Host => "NexaRemote.Windows.Host.DeviceIdentity",
-            DeviceKeyRole.Controller => "NexaRemote.Windows.Controller.DeviceIdentity",
-            _ => throw new ArgumentOutOfRangeException(nameof(role)),
-        };
+        _ = role;
+        const string keyName = UnifiedKeyName;
         var payload = CreateProofPayload(challenge, purpose, resource);
         using var key = CngKey.Open(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider);
         using var signer = new ECDsaCng(key);

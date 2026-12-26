@@ -62,6 +62,10 @@ public sealed class RemoteSession
     public bool TrustedAutoApproved { get; set; }
 
     public bool ControllerRequestedFullAccess { get; set; }
+
+    public bool AutoControl { get; set; }
+
+    public bool TransferOnly { get; set; }
 }
 
 public sealed class TrustedControllerGrant
@@ -128,14 +132,18 @@ public sealed record EndSessionRequest(
 public sealed record ActiveSessionResponse(
     Guid Id,
     string ControllerName,
-    long RequestedAtUnixMs);
+    long RequestedAtUnixMs,
+    bool FullAccess = false,
+    bool TransferOnly = false);
 
 public sealed record CreateSessionRequest(
     Guid HostDeviceId,
     string ControllerFingerprint,
     Guid ChallengeId,
     string Signature,
-    bool FullAccess = false);
+    bool FullAccess = false,
+    bool SelfSession = false,
+    bool TransferOnly = false);
 
 public sealed record DecideSessionRequest(
     bool Approved,
@@ -156,7 +164,8 @@ public sealed record SessionResponse(
     Guid Id,
     string Status,
     DateTimeOffset RequestedAt,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    bool TransferOnly = false);
 
 public sealed record PendingSessionResponse(
     Guid Id,
@@ -170,6 +179,22 @@ public sealed record TrustedControllerResponse(
     string ControllerName,
     string ControllerFingerprint,
     long GrantedAtUnixMs);
+
+public sealed record DirectEndpointCandidateRequest(string Host, int Port);
+
+public sealed record RegisterDirectEndpointRequest(
+    IReadOnlyList<DirectEndpointCandidateRequest>? Candidates,
+    string? CertificateFingerprint,
+    string? Key,
+    Guid ChallengeId,
+    string? Signature);
+
+public sealed record DirectEndpointRegistration(
+    IReadOnlyList<DirectEndpointCandidateRequest> Candidates,
+    string CertificateFingerprint,
+    string Key);
+
+public sealed record DirectEndpointStatusResponse(bool Available);
 
 public sealed record GoogleOAuthConfigResponse(bool Enabled, string? ClientId);
 
@@ -189,6 +214,61 @@ public sealed record GoogleOAuthTokenResponse(
     string? ErrorDescription);
 
 public sealed record GoogleLoginResponse(
+    string TokenType,
+    string AccessToken,
+    int ExpiresIn,
+    string Email,
+    string RefreshToken);
+
+public sealed record GitHubOAuthConfigResponse(bool Enabled, string? ClientId);
+
+public sealed record GitHubOAuthCodeExchangeRequest(
+    string? Code,
+    string? CodeVerifier,
+    string? RedirectUri);
+
+public sealed record GitHubOAuthTokenResponse(
+    [property: JsonPropertyName("access_token")]
+    string? AccessToken,
+    [property: JsonPropertyName("token_type")]
+    string? TokenType,
+    [property: JsonPropertyName("scope")]
+    string? Scope,
+    [property: JsonPropertyName("error")]
+    string? Error,
+    [property: JsonPropertyName("error_description")]
+    string? ErrorDescription);
+
+public sealed record GitHubUserResponse(
+    [property: JsonPropertyName("id")]
+    long Id,
+    [property: JsonPropertyName("login")]
+    string? Login,
+    [property: JsonPropertyName("email")]
+    string? Email);
+
+public sealed record GitHubEmailResponse(
+    [property: JsonPropertyName("email")]
+    string? Email,
+    [property: JsonPropertyName("primary")]
+    bool Primary,
+    [property: JsonPropertyName("verified")]
+    bool Verified);
+
+public sealed record GitHubLoginResponse(
+    string TokenType,
+    string AccessToken,
+    int ExpiresIn,
+    string Email,
+    string RefreshToken);
+
+public sealed record EmailCodeRequest(string? Email);
+
+public sealed record EmailCodeVerifyRequest(string? Email, string? Code);
+
+public sealed record EmailCodeSentResponse(string Message, string? DevelopmentCode = null);
+
+public sealed record EmailLoginResponse(
     string TokenType,
     string AccessToken,
     int ExpiresIn,

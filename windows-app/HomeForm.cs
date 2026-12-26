@@ -1,36 +1,64 @@
 using System.ComponentModel;
+
 using System.Diagnostics;
+
+using System.Globalization;
+
 using System.Net;
+
 using System.Net.Http;
+
 using System.Net.WebSockets;
+
+using System.Runtime.InteropServices;
+
 using System.Security.Cryptography;
+
+using System.Text.Json;
+
 using NexaRemote.Windows.Shared;
 
 namespace NexaRemote.App;
 
 internal sealed class HomeForm : Form
 {
-    private const int SidebarWidth = 248;
+    private const int SidebarWidth = 240;
+    private const int TopBarHeight = 48;
+    private static readonly TimeSpan DevicePresenceRefreshInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DeviceOnlineWindow = TimeSpan.FromSeconds(60);
+    private DateTimeOffset nextDevicePresenceRefresh;
     private readonly System.Windows.Forms.Timer accountSessionTimer;
-    private readonly HashSet<Guid> promptedAccountSessions = [];
+    private readonly Dictionary<Guid, bool> selfSessionModes = [];
     private readonly Dictionary<Guid, CancellationTokenSource> accountShareCancellations = [];
     private readonly Dictionary<Guid, Task> accountShareTasks = [];
     private readonly List<HostScreenShareForm> hostNotices = [];
     private readonly List<RemoteApiClient.DeviceResponse> accountDevices = [];
     private readonly Dictionary<Guid, DeviceRow> deviceRowsById = [];
+    private readonly Dictionary<Guid, FavoriteDevice> favoritesById = [];
+    private readonly HashSet<Guid> blockedAccountSessions = [];
     private readonly ContextMenuStrip applicationMenu;
-    private readonly ToolStripMenuItem updateMenuItem = new("Periksa pembaruan");
+    private readonly ContextMenuStrip accountMenu;
+    private readonly ToolTip accountDetailTip = new();
+    private readonly ToolStripMenuItem updateMenuItem = new("Check for updates");
     private AppPreferences preferences;
     private RemoteApiClient? accountApi;
     private NotifyIcon? trayIcon;
-    private DeviceIdentity? accountHostIdentity;
-    private DeviceIdentity? accountControllerIdentity;
-    private RemoteApiClient.DeviceResponse? accountHostDevice;
+    private DeviceIdentity? accountIdentity;
+    private RemoteApiClient.DeviceResponse? accountDevice;
     private RemoteApiClient.DeviceResponse? selectedDevice;
     private Guid? requestedAccountSessionId;
     private Guid? activeControllerSessionId;
     private ScreenViewerForm? accountViewer;
+    private Guid? activeTransferSessionId;
+    private FileTransferForm? accountTransferForm;
+    private SessionDataChannel? accountTransferChannel;
+    private CancellationTokenSource? activeTransferCancellation;
     private string? googleClientId;
+    private string? githubClientId;
+    private bool googleConfigLoadFailed;
+    private bool githubConfigLoadFailed;
+    private string? googleConfigLoadError;
+    private string? githubConfigLoadError;
     private string? accountEmail;
     private bool accountRequestInProgress;
     private bool accountSessionPolling;
@@ -44,54 +72,57 @@ internal sealed class HomeForm : Form
     private bool updateProgressLocked;
     private bool balloonShown;
     private AppPage currentPage = AppPage.Dashboard;
-
     private Panel pageHost = null!;
+    private TableLayoutPanel mainArea = null!;
+    private Panel headerPanel = null!;
+    private Panel topBar = null!;
+    private Panel getStartedPage = null!;
     private Label pageTitle = null!;
     private Label pageSubtitle = null!;
+    private Font pageTitleFont = null!;
+    private Font settingsPageTitleFont = null!;
+    private FlatButton pageMenuButton = null!;
     private PillLabel connectionPill = null!;
     private FlatButton updatePill = null!;
-    private SidebarButton dashboardNav = null!;
-    private SidebarButton devicesNav = null!;
-    private SidebarButton supportNav = null!;
-    private SidebarButton trustedNav = null!;
-    private SidebarButton settingsNav = null!;
+    private LightSectionHeader remoteAccessNav = null!;
+    private LightNavButton devicesNav = null!;
+    private LightNavButton getStartedNav = null!;
+    private LightSectionHeader supportNav = null!;
+    private LightNavButton startSessionNav = null!;
+    private LightNavButton trustedNav = null!;
+    private FlowLayoutPanel navFlow = null!;
+    private Label sidebarDeviceHint = null!;
+    private readonly List<LightNavButton> sidebarDeviceRows = [];
+    private readonly Dictionary<Guid, LightNavButton> sidebarDeviceRowsById = [];
     private Label accountStatus = null!;
     private Label accountDetail = null!;
-    private FlowLayoutPanel accountActions = null!;
-    private FlatButton? sidebarGoogleButton;
-    private Label googleStatus = null!;
-
+    private Label accountChevron = null!;
+    private Panel accountPanel = null!;
+    private AvatarControl accountAvatar = null!;
+    private ProviderButton? getStartedGoogleButton;
+    private ProviderButton? getStartedEmailButton;
+    private ConsentCheckBox? getStartedConsent;
+    private bool remoteAccessExpanded = true;
+    private bool supportExpanded = true;
+    private CaptionButton maximizeButton = null!;
+    private bool windowMaximized;
     private Panel dashboardPage = null!;
-    private Label dashboardDeviceCount = null!;
-    private Label dashboardSessionStatus = null!;
-    private Label dashboardSecurityStatus = null!;
-    private Label dashboardAccountTitle = null!;
-    private Label dashboardAccountDetail = null!;
-    private FlowLayoutPanel dashboardAccountActions = null!;
-    private FlatButton? dashboardGoogleButton;
-
+    private TableLayoutPanel? dashboardActions;
     private Panel devicesPage = null!;
     private FlowLayoutPanel deviceList = null!;
     private Label devicesSummary = null!;
     private Label devicesEmptyState = null!;
-    private Label selectedDeviceName = null!;
-    private Label selectedDeviceMeta = null!;
-    private Label devicePreviewStatus = null!;
-    private FlatButton viewModeButton = null!;
-    private CheckBox requestFullAccess = null!;
-    private FlatButton deviceSupportButton = null!;
-
+    private FlatButton devicesAddButton = null!;
+    private Label devicesActionStatus = null!;
     private Panel supportPage = null!;
     private RemoteSupportView? supportView;
     private Panel trustedPage = null!;
     private Panel trustedBody = null!;
     private Panel trustedSignedOut = null!;
-    private TrustedControllersView? trustedView;
-    private RemoteApiClient? trustedViewApi;
-    private DeviceIdentity? trustedViewIdentity;
+    private FavoriteDeviceView? trustedView;
+    private FlatButton favoriteAddButton = null!;
     private Panel settingsPage = null!;
     private SettingsView? settingsView;
-
     private Panel updateOverlay = null!;
     private Label updateTitle = null!;
     private Label updateStage = null!;
@@ -101,243 +132,577 @@ internal sealed class HomeForm : Form
     private FlatButton updateCancelButton = null!;
     private FlatButton updateCloseButton = null!;
     private CancellationTokenSource? updateCancellation;
-
     public HomeForm(AppPreferences preferences)
     {
         this.preferences = preferences;
-        Text = "Nexa Remote";
+        Text = "NexaDesk";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1020, 700);
-        ClientSize = new Size(1220, 800);
-        BackColor = AppTheme.Canvas;
+        FormBorderStyle = FormBorderStyle.None;
+        MinimumSize = new Size(920, 680);
+        ClientSize = new Size(920, 680);
+        BackColor = AppTheme.HomeCanvas;
         Font = AppTheme.Font(10);
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         KeyPreview = true;
-
         applicationMenu = CreateApplicationMenu();
-
-        var root = new TableLayoutPanel
+        accountMenu = CreateAccountMenu();
+        var shell = new TableLayoutPanel
         {
-            BackColor = AppTheme.Canvas,
+            BackColor = AppTheme.HomeCanvas,
+            ColumnCount = 1,
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            RowCount = 2,
+        };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute, TopBarHeight));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        topBar = BuildTopBar();
+        shell.Controls.Add(topBar, 0, 0);
+        var body = new TableLayoutPanel
+        {
+            BackColor = AppTheme.HomeCanvas,
             ColumnCount = 2,
             Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
             RowCount = 1,
         };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, SidebarWidth));
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.Controls.Add(BuildSidebar(), 0, 0);
-        root.Controls.Add(BuildMainArea(), 1, 0);
-        Controls.Add(root);
-
-        accountSessionTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, SidebarWidth));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        body.Controls.Add(BuildSidebar(), 0, 0);
+        body.Controls.Add(BuildMainArea(), 1, 0);
+        shell.Controls.Add(body, 0, 1);
+        Controls.Add(shell);
+        accountSessionTimer = new System.Windows.Forms.Timer
+        {
+            Interval = 1000
+        };
         accountSessionTimer.Tick += async (_, _) => await PollAccountSessionsAsync();
-
-        Load += async (_, _) => await InitializeAsync();
+        Load += async (_, _) =>
+       {
+           MaximizedBounds = SystemInformation.WorkingArea;
+           await InitializeAsync();
+       };
         FormClosing += HandleWindowClosing;
         FormClosing += async (_, e) => await HandleShutdownAsync(e);
         FormClosed += (_, _) => CleanupOnClosed();
-
         RebuildAccountActions();
         UpdateDashboard();
-        NavigateTo(AppPage.Dashboard);
+        NavigateTo(AppPage.GetStarted);
     }
-
+    private Panel BuildTopBar()
+    {
+        var bar = new Panel
+        {
+            BackColor = AppTheme.HomeSidebar,
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+        };
+        bar.Paint += (_, eventArgs) =>
+       {
+           using var pen = new Pen(AppTheme.HomeBorder);
+           eventArgs.Graphics.DrawLine(pen, 0, bar.ClientSize.Height - 1, bar.ClientSize.Width, bar.ClientSize.Height - 1);
+       };
+        bar.MouseDown += (_, _) => DragWindow();
+        bar.DoubleClick += (_, _) => ToggleMaximize();
+        var icon = new PictureBox
+        {
+            BackColor = Color.Transparent,
+            Image = (Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application).ToBitmap(),
+            Location = new Point(14, 12),
+            Size = new Size(24, 24),
+            SizeMode = PictureBoxSizeMode.Zoom,
+        };
+        icon.MouseDown += (_, _) => DragWindow();
+        icon.DoubleClick += (_, _) => ToggleMaximize();
+        bar.Controls.Add(icon);
+        var wordmark = AppTheme.Label("NexaDesk", 10.5f, AppTheme.HomeText, FontStyle.Bold);
+        wordmark.Location = new Point(46, 14);
+        wordmark.MouseDown += (_, _) => DragWindow();
+        wordmark.DoubleClick += (_, _) => ToggleMaximize();
+        bar.Controls.Add(wordmark);
+        var menuButton = new FlatButton
+        {
+            AccessibleName = "Menu aplikasi",
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Glyph = "\uE700",
+            ShowFocusRing = false,
+            Size = new Size(34, 30),
+            Style = FlatButtonStyle.Ghost,
+        };
+        menuButton.Click += (_, _) =>
+        {
+            menuButton.Active = true;
+            applicationMenu.Show(
+                bar,
+                new Point(
+                    Math.Max(0, bar.ClientSize.Width - 272 - 6),
+                    TopBarHeight + 2));
+        };
+        applicationMenu.Closed += (_, _) => menuButton.Active = false;
+        bar.Controls.Add(menuButton);
+        var minimize = new CaptionButton("\uE921", closeButton: false);
+        minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
+        bar.Controls.Add(minimize);
+        maximizeButton = new CaptionButton("\uE922", closeButton: false);
+        maximizeButton.Click += (_, _) => ToggleMaximize();
+        bar.Controls.Add(maximizeButton);
+        var close = new CaptionButton("\uE8BB", closeButton: true);
+        close.Click += (_, _) => Close();
+        bar.Controls.Add(close);
+        void LayoutHeader()
+        {
+            var right = bar.ClientSize.Width - 4;
+            close.Location = new Point(right - close.Width, 0);
+            maximizeButton.Location = new Point(close.Left - maximizeButton.Width, 0);
+            minimize.Location = new Point(maximizeButton.Left - minimize.Width, 0);
+            menuButton.Location = new Point(minimize.Left - menuButton.Width - 6, 9);
+        }
+        bar.Resize += (_, _) => LayoutHeader();
+        LayoutHeader();
+        return bar;
+    }
+    private void DragWindow()
+    {
+        if (WindowState == FormWindowState.Maximized)
+        {
+            return;
+        }
+        NativeMethods.ReleaseCapture();
+        NativeMethods.SendMessage(Handle, 0xA1, (IntPtr)0x2, IntPtr.Zero);
+    }
+    private void ToggleMaximize()
+    {
+        if (WindowState == FormWindowState.Maximized)
+        {
+            WindowState = FormWindowState.Normal;
+            windowMaximized = false;
+        }
+        else
+        {
+            MaximizedBounds = SystemInformation.WorkingArea;
+            WindowState = FormWindowState.Maximized;
+            windowMaximized = true;
+        }
+        maximizeButton.Glyph = windowMaximized ? "\uE923" : "\uE922";
+        maximizeButton.Invalidate();
+    }
+    private int appliedCornerPreference = -1;
+    protected override void OnHandleCreated(EventArgs eventArgs)
+    {
+        base.OnHandleCreated(eventArgs);
+        UpdateWindowCornerPreference();
+    }
+    protected override void OnResize(EventArgs eventArgs)
+    {
+        base.OnResize(eventArgs);
+        UpdateWindowCornerPreference();
+    }
+    private void UpdateWindowCornerPreference()
+    {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+        var preference = WindowState == FormWindowState.Maximized ? 1 : 2;
+        if (appliedCornerPreference == preference)
+        {
+            return;
+        }
+        if (NativeMethods.DwmSetWindowAttribute(
+                Handle,
+                33,
+                ref preference,
+                sizeof(int)) == 0)
+        {
+            appliedCornerPreference = preference;
+        }
+    }
+    private const int WmNcHitTest = 0x0084;
+    protected override void WndProc(ref Message message)
+    {
+        base.WndProc(ref message);
+        if (message.Msg != WmNcHitTest || (int)message.Result != 1 || WindowState == FormWindowState.Maximized)
+        {
+            return;
+        }
+        var screenPoint = new Point(unchecked((short)(long)message.LParam), unchecked((short)((long)message.LParam >> 16)));
+        var point = PointToClient(screenPoint);
+        const int grip = 6;
+        var left = point.X <= grip;
+        var right = point.X >= ClientSize.Width - grip;
+        var top = point.Y <= grip;
+        var bottom = point.Y >= ClientSize.Height - grip;
+        message.Result = (IntPtr)(top && left ? 13 : top && right ? 14 : bottom && left ? 16 : bottom && right ? 17 : left ? 10 : right ? 11 : top ? 12 : bottom ? 15 : 1);
+    }
     private Panel BuildSidebar()
     {
         var sidebar = new Panel
         {
-            BackColor = AppTheme.Sidebar,
+            BackColor = AppTheme.HomeSidebar,
             Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+        };
+        sidebar.Paint += (_, eventArgs) =>
+        {
+            using var pen = new Pen(AppTheme.HomeBorder);
+            eventArgs.Graphics.DrawLine(pen, sidebar.ClientSize.Width - 1, 0, sidebar.ClientSize.Width - 1, sidebar.ClientSize.Height);
         };
 
-        var logo = AppTheme.Label("Nexa Remote", 17f, Color.White, FontStyle.Bold);
-        logo.Location = new Point(20, 20);
-        sidebar.Controls.Add(logo);
-        var tagline = AppTheme.Label(
-            "REMOTE DESKTOP · OPEN SOURCE",
-            7.4f,
-            AppTheme.SidebarMuted,
-            FontStyle.Bold);
-        tagline.Location = new Point(21, 51);
-        sidebar.Controls.Add(tagline);
-
-        var menuButton = new FlatButton
+        accountPanel = new Panel
         {
-            AccessibleName = "Menu aplikasi",
-            Glyph = "\uE700",
-            Size = new Size(36, 34),
-            Style = FlatButtonStyle.Ghost,
-        };
-        menuButton.Location = new Point(SidebarWidth - 54, 20);
-        menuButton.Click += (_, _) =>
-            applicationMenu.Show(
-                menuButton,
-                new Point(menuButton.Width - applicationMenu.Width, menuButton.Height));
-        sidebar.Resize += (_, _) =>
-            menuButton.Location = new Point(
-                Math.Max(8, sidebar.ClientSize.Width - menuButton.Width - 18),
-                20);
-        sidebar.Controls.Add(menuButton);
-
-        var divider = new Panel
-        {
-            BackColor = AppTheme.SidebarRaised,
-            Location = new Point(20, 78),
-            Size = new Size(SidebarWidth - 40, 1),
-        };
-        sidebar.Controls.Add(divider);
-
-        var menuCaption = AppTheme.Label(
-            "MENU",
-            7.4f,
-            AppTheme.SidebarMuted,
-            FontStyle.Bold);
-        menuCaption.Location = new Point(21, 94);
-        sidebar.Controls.Add(menuCaption);
-
-        var navigation = new FlowLayoutPanel
-        {
-            AutoScroll = true,
-            BackColor = AppTheme.Sidebar,
-            FlowDirection = FlowDirection.TopDown,
-            Location = new Point(16, 116),
-            Size = new Size(SidebarWidth - 32, 300),
-            WrapContents = false,
-        };
-        dashboardNav = new SidebarButton("\uE80F", "Beranda");
-        dashboardNav.Click += (_, _) => NavigateTo(AppPage.Dashboard);
-        devicesNav = new SidebarButton("\uE772", "Perangkat");
-        devicesNav.Click += (_, _) => NavigateTo(AppPage.Devices);
-        supportNav = new SidebarButton("\uE8AF", "Remote Support");
-        supportNav.Click += (_, _) => NavigateTo(AppPage.Support);
-        trustedNav = new SidebarButton("\uE72E", "Kontrol Terpercaya");
-        trustedNav.Click += (_, _) => NavigateTo(AppPage.Trusted);
-        settingsNav = new SidebarButton("\uE713", "Pengaturan");
-        settingsNav.Click += (_, _) => NavigateTo(AppPage.Settings);
-        navigation.Controls.Add(dashboardNav);
-        navigation.Controls.Add(devicesNav);
-        navigation.Controls.Add(supportNav);
-        navigation.Controls.Add(trustedNav);
-        navigation.Controls.Add(settingsNav);
-        foreach (Control navButton in navigation.Controls)
-        {
-            navButton.Width = navigation.ClientSize.Width - 4;
-        }
-
-        navigation.Resize += (_, _) =>
-        {
-            foreach (Control navButton in navigation.Controls)
-            {
-                navButton.Width = navigation.ClientSize.Width - 4;
-            }
-        };
-        sidebar.Controls.Add(navigation);
-
-        var accountPanel = new Panel
-        {
-            BackColor = AppTheme.Sidebar,
+            BackColor = AppTheme.HomeSidebar,
             Dock = DockStyle.Bottom,
-            Height = 214,
+            Height = 106,
+            Margin = Padding.Empty,
         };
         var accountDivider = new Panel
         {
-            BackColor = AppTheme.SidebarRaised,
-            Location = new Point(20, 0),
-            Size = new Size(SidebarWidth - 40, 1),
+            BackColor = AppTheme.HomeBorder,
+            Location = new Point(0, 0),
+            Size = new Size(SidebarWidth, 1),
         };
         accountPanel.Controls.Add(accountDivider);
-        accountStatus = AppTheme.Label("Belum masuk", 9.6f, Color.White, FontStyle.Bold, autoSize: false);
-        accountStatus.AutoEllipsis = true;
-        accountStatus.Bounds = new Rectangle(20, 16, SidebarWidth - 40, 20);
-        accountPanel.Controls.Add(accountStatus);
-        accountDetail = AppTheme.Label(
-            "Gunakan kode sementara atau masuk untuk mengelola perangkat.",
-            8.1f,
-            AppTheme.SidebarMuted,
-            autoSize: false);
-        accountDetail.Bounds = new Rectangle(20, 38, SidebarWidth - 40, 38);
-        accountPanel.Controls.Add(accountDetail);
-        accountActions = new FlowLayoutPanel
+        accountAvatar = new AvatarControl
         {
-            BackColor = AppTheme.Sidebar,
-            FlowDirection = FlowDirection.TopDown,
-            Location = new Point(20, 82),
-            Size = new Size(SidebarWidth - 40, 120),
-            WrapContents = false,
+            Location = new Point(27, 24),
         };
-        accountPanel.Controls.Add(accountActions);
+        accountPanel.Controls.Add(accountAvatar);
+        accountStatus = AppTheme.Label("Log In", 9.4f, AppTheme.HomeText, FontStyle.Bold, autoSize: false);
+        accountStatus.Font = AppFonts.CreateSemibold(9.4f);
+        accountStatus.AutoEllipsis = true;
+        accountStatus.Bounds = new Rectangle(72, 25, SidebarWidth - 100, 19);
+        accountPanel.Controls.Add(accountStatus);
+        accountDetail = AppTheme.Label("Start Remote Access", 7.9f, AppTheme.HomeMuted, autoSize: false);
+        accountDetail.AutoEllipsis = false;
+        accountDetail.Bounds = new Rectangle(72, 44, SidebarWidth - 88, 19);
+        accountDetail.TextChanged += (_, _) => accountDetailTip.SetToolTip(accountDetail, accountDetail.Text);
+        accountDetailTip.SetToolTip(accountDetail, accountDetail.Text);
+        accountPanel.Controls.Add(accountDetail);
+
+        void OpenAccountPanelMenu(Control anchor)
+        {
+            if (accountApi is null)
+            {
+                _ = OpenOtherLoginMethodsAsync();
+                return;
+            }
+
+            accountMenu.Show(anchor, new Point(0, 0));
+        }
+
+        accountChevron = AppTheme.Label("⋮", 12f, AppTheme.HomeMuted);
+        accountChevron.AutoSize = false;
+        accountChevron.Bounds = new Rectangle(SidebarWidth - 34, 31, 24, 24);
+        accountChevron.Cursor = Cursors.Hand;
+        accountChevron.TextAlign = ContentAlignment.MiddleCenter;
+        accountChevron.Click += (_, _) => OpenAccountPanelMenu(accountChevron);
+        accountPanel.Controls.Add(accountChevron);
+        accountAvatar.Cursor = Cursors.Hand;
+        accountAvatar.Click += (_, _) => OpenAccountPanelMenu(accountAvatar);
+        accountStatus.Cursor = Cursors.Hand;
+        accountStatus.Click += (_, _) => OpenAccountPanelMenu(accountStatus);
+        accountDetail.Cursor = Cursors.Hand;
+        accountDetail.Click += (_, _) => OpenAccountPanelMenu(accountDetail);
         sidebar.Controls.Add(accountPanel);
 
+        var navHost = new Panel
+        {
+            AutoScroll = true,
+            BackColor = AppTheme.HomeSidebar,
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            Padding = new Padding(0, 9, 0, 8),
+        };
+        navFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = AppTheme.HomeSidebar,
+            Dock = DockStyle.Top,
+            FlowDirection = FlowDirection.TopDown,
+            Margin = Padding.Empty,
+            WrapContents = false,
+        };
+        navHost.Controls.Add(navFlow);
+        sidebar.Controls.Add(navHost);
+        navHost.BringToFront();
+
+        remoteAccessNav = new LightSectionHeader("\uE8B9", "Remote Access")
+        {
+            Cursor = Cursors.Hand,
+            Height = 36,
+            Margin = Padding.Empty,
+            Width = SidebarWidth,
+        };
+        remoteAccessNav.Click += (_, _) => SetRemoteAccessExpanded(!remoteAccessExpanded);
+        navFlow.Controls.Add(remoteAccessNav);
+
+        getStartedNav = new LightNavButton("\uE72A", "Get Started")
+        {
+            IconCircleColor = AppTheme.HomeAccent,
+            Margin = Padding.Empty,
+            Visible = false,
+            Width = SidebarWidth,
+        };
+        getStartedNav.ShowStatusDot = false;
+        getStartedNav.Click += (_, _) => NavigateTo(AppPage.GetStarted);
+        navFlow.Controls.Add(getStartedNav);
+
+        devicesNav = new LightNavButton("\uE8A9", "All Devices")
+        {
+            Indent = 32,
+            Margin = new Padding(0, 6, 0, 0),
+            Visible = false,
+            Width = SidebarWidth,
+        };
+        devicesNav.ShowStatusDot = false;
+        devicesNav.Click += (_, _) => NavigateTo(AppPage.Devices);
+        navFlow.Controls.Add(devicesNav);
+
+        sidebarDeviceHint = AppTheme.MutedLabel("Devices load after you sign in.", 8.2f);
+        sidebarDeviceHint.AutoSize = false;
+        sidebarDeviceHint.Margin = new Padding(74, 2, 8, 4);
+        sidebarDeviceHint.Size = new Size(SidebarWidth - 82, 36);
+        sidebarDeviceHint.Visible = false;
+        navFlow.Controls.Add(sidebarDeviceHint);
+
+        supportNav = new LightSectionHeader("\uE716", "Remote Support")
+        {
+            Cursor = Cursors.Hand,
+            Height = 36,
+            Margin = new Padding(0, 4, 0, 0),
+            Width = SidebarWidth,
+        };
+        supportNav.Click += (_, _) => SetSupportExpanded(!supportExpanded);
+        navFlow.Controls.Add(supportNav);
+
+        startSessionNav = new LightNavButton("\uE768", "Start Session")
+        {
+            IconBackgroundColor = AppTheme.HomeAccent,
+            IconSize = 24,
+            Margin = Padding.Empty,
+            Width = SidebarWidth,
+        };
+        startSessionNav.ShowStatusDot = false;
+        startSessionNav.Click += (_, _) => NavigateTo(AppPage.Support);
+        navFlow.Controls.Add(startSessionNav);
+
+        trustedNav = new LightNavButton("\uE735", "Favorite Device")
+        {
+            IconBackgroundColor = AppTheme.HomeAccent,
+            IconSize = 24,
+            Margin = Padding.Empty,
+            Width = SidebarWidth,
+        };
+        trustedNav.ShowStatusDot = false;
+        trustedNav.Click += (_, _) => NavigateTo(AppPage.Trusted);
+        navFlow.Controls.Add(trustedNav);
+
+        navFlow.Resize += (_, _) =>
+        {
+            var width = Math.Max(120, navFlow.ClientSize.Width);
+            foreach (Control control in navFlow.Controls)
+            {
+                control.Width = width;
+            }
+        };
         return sidebar;
     }
-
+    private void SetRemoteAccessExpanded(bool expanded)
+    {
+        remoteAccessExpanded = expanded;
+        remoteAccessNav.Collapsed = !expanded;
+        ApplyRemoteAccessVisibility();
+    }
+    private void SetSupportExpanded(bool expanded)
+    {
+        supportExpanded = expanded;
+        supportNav.Collapsed = !expanded;
+        startSessionNav.Visible = expanded;
+        trustedNav.Visible = expanded;
+    }
+    private void ApplyRemoteAccessVisibility()
+    {
+        var signedIn = accountApi is not null;
+        getStartedNav.Visible = remoteAccessExpanded && !signedIn;
+        devicesNav.Visible = remoteAccessExpanded && signedIn;
+        foreach (var row in sidebarDeviceRows)
+        {
+            row.Visible = remoteAccessExpanded;
+        }
+        sidebarDeviceHint.Visible = remoteAccessExpanded && signedIn && accountDevices.Count == 0;
+    }
     private TableLayoutPanel BuildMainArea()
     {
         var main = new TableLayoutPanel
         {
-            BackColor = AppTheme.Canvas,
+            BackColor = AppTheme.HomeCanvas,
             ColumnCount = 1,
             Dock = DockStyle.Fill,
-            Padding = new Padding(30, 18, 30, 20),
+            Margin = Padding.Empty,
+            Padding = new Padding(37, 0, 37, 16),
             RowCount = 2,
         };
         main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 67));
         main.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        mainArea = main;
 
-        var header = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
-        pageTitle = AppTheme.Label("Beranda", 21f, AppTheme.Text, FontStyle.Bold, autoSize: false);
-        pageTitle.Bounds = new Rectangle(0, 0, 560, 34);
+        var header = new Panel
+        {
+            BackColor = AppTheme.HomeCanvas,
+            Dock = DockStyle.Fill,
+        };
+        headerPanel = header;
+        connectionPill = new PillLabel("Ready")
+        {
+            Location = new Point(0, 21),
+            Size = new Size(64, 24),
+            PillColor = Color.FromArgb(23, 26, 31),
+            TextColor = Color.White,
+            DotColor = Color.FromArgb(34, 197, 94),
+            BorderColor = Color.Transparent,
+            BorderThickness = 0,
+            ShowDot = true,
+        };
+        header.Controls.Add(connectionPill);
+        pageTitleFont = AppTheme.Font(17.5f, FontStyle.Bold);
+        settingsPageTitleFont = AppTheme.Font(18f, FontStyle.Bold);
+        pageTitle = AppTheme.Label(Environment.MachineName, 17.5f, AppTheme.HomeText, FontStyle.Bold, autoSize: false);
+        pageTitle.Font = pageTitleFont;
+        pageTitle.AutoEllipsis = false;
+        pageTitle.Bounds = new Rectangle(0, 14, 300, 40);
         header.Controls.Add(pageTitle);
-        pageSubtitle = AppTheme.Label(
-            "Ringkasan akun, perangkat, dan sesi Nexa Remote.",
-            9.2f,
-            AppTheme.Muted,
-            autoSize: false);
-        pageSubtitle.Bounds = new Rectangle(1, 36, 560, 24);
+        pageMenuButton = new FlatButton
+        {
+            AccessibleName = "Page menu",
+            Font = AppTheme.Font(11.5f),
+            Size = new Size(30, 30),
+            Style = FlatButtonStyle.Ghost,
+            Text = "⋮",
+        };
+        pageMenuButton.Click += (_, _) =>
+            applicationMenu.Show(pageMenuButton, new Point(0, pageMenuButton.Height));
+        header.Controls.Add(pageMenuButton);
+        pageSubtitle = AppTheme.Label("NexaDesk account, devices, and session overview.", 8.6f, AppTheme.HomeMuted, autoSize: false);
+        pageSubtitle.Bounds = new Rectangle(1, 58, 560, 18);
+        pageSubtitle.Visible = false;
         header.Controls.Add(pageSubtitle);
-
         updatePill = new FlatButton
         {
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             Glyph = "\uE895",
-            Size = new Size(178, 34),
+            Size = new Size(150, 32),
             Style = FlatButtonStyle.Secondary,
-            Text = "Periksa pembaruan",
+            Text = "Check for updates",
         };
         updatePill.Click += async (_, _) => await CheckForUpdatesAsync();
         header.Controls.Add(updatePill);
-        connectionPill = new PillLabel("Mode tanpa akun")
+        devicesAddButton = new FlatButton
         {
+            AccessibleName = "Add devices",
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Size = new Size(132, 26),
+            CornerRadius = 7,
+            Font = AppFonts.CreateSemibold(9.2f),
+            Size = new Size(164, 32),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Add devices",
+            Visible = false,
         };
-        header.Controls.Add(connectionPill);
+        devicesAddButton.Click += (_, _) => ShowAddDevicesHint();
+        header.Controls.Add(devicesAddButton);
+        favoriteAddButton = new FlatButton
+        {
+            AccessibleName = "Add Favorite Device",
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            CornerRadius = 4,
+            Font = AppFonts.CreateSemibold(9.2f),
+            Size = new Size(162, 32),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Add Favorite Device",
+            Visible = false,
+        };
+        favoriteAddButton.Click += (_, _) =>
+        {
+            if (currentPage != AppPage.Trusted)
+            {
+                NavigateTo(AppPage.Trusted);
+            }
+            else
+            {
+                EnsureTrustedView();
+            }
 
+            trustedView?.AddFavorite();
+        };
+        header.Controls.Add(favoriteAddButton);
+
+        void LayoutPageTitle()
+        {
+            var left = currentPage == AppPage.GetStarted
+                ? Math.Max(0, (header.ClientSize.Width - 600) / 2)
+                : connectionPill.Visible
+                    ? connectionPill.Right + 4
+                    : 0;
+            var width = Math.Min(
+                520,
+                TextRenderer.MeasureText(pageTitle.Text, pageTitle.Font).Width + 4);
+            var titleTop = currentPage switch
+            {
+                AppPage.Settings => 15,
+                AppPage.Trusted => 19,
+                _ => 14,
+            };
+            pageTitle.Bounds = new Rectangle(left, titleTop, Math.Max(60, width), 40);
+            connectionPill.Location = new Point(0, 21);
+            pageMenuButton.Location = new Point(pageTitle.Right - 9, 17);
+            devicesAddButton.Location = new Point(
+                Math.Max(0, header.ClientSize.Width - devicesAddButton.Width),
+                17);
+            favoriteAddButton.Location = new Point(
+                Math.Max(0, header.ClientSize.Width - favoriteAddButton.Width),
+                19);
+        }
+
+        pageTitle.TextChanged += (_, _) => LayoutPageTitle();
+        connectionPill.VisibleChanged += (_, _) => LayoutPageTitle();
+        connectionPill.SizeChanged += (_, _) => LayoutPageTitle();
         header.Resize += (_, _) =>
         {
             updatePill.Location = new Point(
                 Math.Max(0, header.ClientSize.Width - updatePill.Width),
-                4);
-            connectionPill.Location = new Point(
-                Math.Max(0, updatePill.Left - connectionPill.Width - 10),
-                8);
-            var textWidth = Math.Max(240, connectionPill.Left - 24);
-            pageTitle.Width = textWidth;
-            pageSubtitle.Width = textWidth;
+                22);
+            LayoutPageTitle();
         };
+        LayoutPageTitle();
         main.Controls.Add(header, 0, 0);
 
-        pageHost = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
+        pageHost = new Panel
+        {
+            BackColor = AppTheme.HomeCanvas,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 3, 0, 0),
+        };
+        getStartedPage = BuildGetStartedPage();
         dashboardPage = BuildDashboardPage();
         devicesPage = BuildDevicesPage();
-        supportPage = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
+        supportPage = new Panel
+        {
+            BackColor = AppTheme.HomeCanvas,
+            Dock = DockStyle.Fill,
+        };
         trustedPage = BuildTrustedPage();
-        settingsPage = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
+        settingsPage = new Panel
+        {
+            BackColor = AppTheme.HomeCanvas,
+            Dock = DockStyle.Fill,
+        };
         updateOverlay = BuildUpdateOverlay();
-
         foreach (var page in new[]
                  {
+                     getStartedPage,
                      dashboardPage,
                      devicesPage,
                      supportPage,
@@ -357,557 +722,895 @@ internal sealed class HomeForm : Form
         main.Controls.Add(pageHost, 0, 1);
         return main;
     }
-
     private Panel BuildDashboardPage()
     {
         var page = new Panel
         {
-            BackColor = AppTheme.Canvas,
+            BackColor = AppTheme.HomeCanvas,
             Dock = DockStyle.Fill,
         };
-        var scroll = new Panel
-        {
-            AutoScroll = true,
-            BackColor = AppTheme.Canvas,
-            Dock = DockStyle.Fill,
-            Padding = new Padding(0, 0, 8, 0),
-        };
-        var grid = new TableLayoutPanel
-        {
-            Anchor = AnchorStyles.Top | AnchorStyles.Left,
-            BackColor = AppTheme.Canvas,
-            ColumnCount = 1,
-            Location = Point.Empty,
-            Padding = new Padding(0, 0, 0, 8),
-            RowCount = 5,
-            Size = new Size(800, 680),
-        };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 164));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 208));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 156));
-        scroll.Controls.Add(grid);
-        scroll.Resize += (_, _) =>
-        {
-            var reserved = grid.Height > scroll.ClientSize.Height
-                ? SystemInformation.VerticalScrollBarWidth
-                : 0;
-            grid.Width = Math.Max(320, scroll.ClientSize.Width - reserved - scroll.Padding.Right);
-        };
-        page.Controls.Add(scroll);
 
-        var hero = new GradientPanel
-        {
-            Dock = DockStyle.Fill,
-            EndColor = Color.FromArgb(23, 76, 128),
-            Margin = new Padding(0, 0, 0, 14),
-            StartColor = Color.FromArgb(13, 29, 53),
-        };
-        var heroTitle = AppTheme.Label(
-            "Kendali jarak jauh, tetap di tangan Anda.",
-            19.5f,
-            Color.White,
-            FontStyle.Bold);
-        heroTitle.Location = new Point(26, 22);
-        hero.Controls.Add(heroTitle);
-        var heroSubtitle = AppTheme.Label(
-            "Satu jendela untuk perangkat, Remote Support, kontrol terpercaya, dan preferensi. " +
-            "Stream layar dibuka terpisah dan mengikuti resolusi Host.",
-            9.2f,
-            Color.FromArgb(186, 203, 224));
-        heroSubtitle.AutoSize = false;
-        heroSubtitle.Bounds = new Rectangle(27, 54, 560, 42);
-        hero.Controls.Add(heroSubtitle);
-
-        var heroActions = new FlowLayoutPanel
-        {
-            BackColor = Color.Transparent,
-            FlowDirection = FlowDirection.LeftToRight,
-            Location = new Point(24, 104),
-            Size = new Size(430, 38),
-            WrapContents = false,
-        };
-        var startSupport = new FlatButton
-        {
-            Glyph = "\uE8AF",
-            Margin = new Padding(0, 0, 8, 0),
-            Size = new Size(198, 38),
-            Style = FlatButtonStyle.Primary,
-            Text = "Mulai Remote Support",
-        };
-        startSupport.Click += (_, _) => NavigateTo(AppPage.Support);
-        var showDevices = new FlatButton
-        {
-            Glyph = "\uE772",
-            Margin = Padding.Empty,
-            Size = new Size(166, 38),
-            Style = FlatButtonStyle.Secondary,
-            Text = "Lihat perangkat",
-        };
-        showDevices.Click += (_, _) => NavigateTo(AppPage.Devices);
-        heroActions.Controls.Add(startSupport);
-        heroActions.Controls.Add(showDevices);
-        hero.Controls.Add(heroActions);
-
-        var hostPill = new PillLabel("HOST MEMEGANG KENDALI")
-        {
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            PillColor = Color.FromArgb(45, 212, 191),
-            Size = new Size(194, 26),
-            TextColor = Color.FromArgb(19, 78, 74),
-        };
-        hero.Controls.Add(hostPill);
-        var heroGlyph = AppTheme.Label(
-            "\uE7F4",
-            44f,
-            Color.FromArgb(86, 186, 230, 253));
-        heroGlyph.Font = AppTheme.IconFont(44);
-        heroGlyph.Location = new Point(hero.Width - 190, 72);
-        hero.Controls.Add(heroGlyph);
-        hero.Resize += (_, _) =>
-        {
-            hostPill.Location = new Point(Math.Max(8, hero.ClientSize.Width - 220), 24);
-            heroGlyph.Location = new Point(Math.Max(260, hero.ClientSize.Width - 190), 72);
-            var textWidth = Math.Max(260, hostPill.Left - 40);
-            heroSubtitle.Width = textWidth;
-        };
-        grid.Controls.Add(hero, 0, 0);
-
-        var stats = new TableLayoutPanel
-        {
-            BackColor = AppTheme.Canvas,
-            ColumnCount = 3,
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 12),
-            RowCount = 1,
-        };
-        for (var index = 0; index < 3; index++)
-        {
-            stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333f));
-        }
-        stats.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var devicesStat = CreateStatCard("\uE772", "Perangkat di akun", AppTheme.Accent, out dashboardDeviceCount);
-        devicesStat.Margin = new Padding(0, 0, 12, 0);
-        var sessionStat = CreateStatCard("\uE8AF", "Status sesi", AppTheme.Cyan, out dashboardSessionStatus);
-        sessionStat.Margin = new Padding(0, 0, 12, 0);
-        var securityStat = CreateStatCard("\uE72E", "Kendali", AppTheme.Success, out dashboardSecurityStatus);
-        securityStat.Margin = Padding.Empty;
-        stats.Controls.Add(devicesStat, 0, 0);
-        stats.Controls.Add(sessionStat, 1, 0);
-        stats.Controls.Add(securityStat, 2, 0);
-        grid.Controls.Add(stats, 0, 1);
-
-        var actionHeading = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
-        var actionTitle = AppTheme.Label("Aksi cepat", 12.5f, AppTheme.Text, FontStyle.Bold);
-        actionTitle.Location = new Point(2, 2);
-        actionHeading.Controls.Add(actionTitle);
-        var actionSubtitle = AppTheme.MutedLabel(
-            "Semua halaman fitur dibuka di jendela ini. Hanya tampilan layar yang menjadi jendela terpisah.",
-            8.6f);
-        actionSubtitle.Location = new Point(3, 24);
-        actionHeading.Controls.Add(actionSubtitle);
-        grid.Controls.Add(actionHeading, 0, 2);
-
-        var tiles = new TableLayoutPanel
-        {
-            BackColor = AppTheme.Canvas,
-            ColumnCount = 2,
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 12),
-            RowCount = 2,
-        };
-        tiles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        tiles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        tiles.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        tiles.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        var supportTile = new ActionTile(
-            "\uE8AF",
-            "Remote Support",
-            "Berbagi layar dengan kode sementara dan kontrol Host.",
-            AppTheme.Accent)
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 12, 12),
-        };
-        supportTile.Click += (_, _) => NavigateTo(AppPage.Support);
-        var devicesTile = new ActionTile(
-            "\uE772",
-            "Perangkat",
-            "Lihat identitas Host dan Controller yang terdaftar.",
-            AppTheme.Cyan)
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 12),
-        };
-        devicesTile.Click += (_, _) => NavigateTo(AppPage.Devices);
-        var trustedTile = new ActionTile(
-            "\uE72E",
-            "Kontrol Terpercaya",
-            "Tinjau atau cabut izin persetujuan otomatis.",
-            AppTheme.Success)
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 12, 0),
-        };
-        trustedTile.Click += (_, _) => NavigateTo(AppPage.Trusted);
-        var settingsTile = new ActionTile(
-            "\uE713",
-            "Pengaturan",
-            "Tray, startup, pembaruan, dan preferensi aplikasi.",
-            AppTheme.Warning)
-        {
-            Dock = DockStyle.Fill,
-            Margin = Padding.Empty,
-        };
-        settingsTile.Click += (_, _) => NavigateTo(AppPage.Settings);
-        tiles.Controls.Add(supportTile, 0, 0);
-        tiles.Controls.Add(devicesTile, 1, 0);
-        tiles.Controls.Add(trustedTile, 0, 1);
-        tiles.Controls.Add(settingsTile, 1, 1);
-        grid.Controls.Add(tiles, 0, 3);
-
-        var summary = new TableLayoutPanel
-        {
-            BackColor = AppTheme.Canvas,
-            ColumnCount = 2,
-            Dock = DockStyle.Fill,
-            Margin = Padding.Empty,
-            RowCount = 1,
-        };
-        summary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
-        summary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
-
-        var accountCard = new RoundedPanel
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 12, 0),
-            Padding = new Padding(18, 14, 18, 14),
-        };
-        var accountTitle = AppTheme.Label("Akun & perangkat", 11f, AppTheme.Text, FontStyle.Bold);
-        accountTitle.Location = new Point(18, 12);
-        accountCard.Controls.Add(accountTitle);
-        dashboardAccountTitle = AppTheme.Label("Belum masuk", 10.2f, AppTheme.Text, FontStyle.Bold);
-        dashboardAccountTitle.Location = new Point(18, 34);
-        accountCard.Controls.Add(dashboardAccountTitle);
-        dashboardAccountDetail = AppTheme.MutedLabel(
-            "Masuk agar perangkat lain dapat ditemukan dan sesi dapat dimulai.",
-            8.3f);
-        dashboardAccountDetail.AutoSize = false;
-        dashboardAccountDetail.Bounds = new Rectangle(19, 54, 300, 30);
-        accountCard.Controls.Add(dashboardAccountDetail);
-        dashboardAccountActions = new FlowLayoutPanel
+        var heroCard = new RoundedPanel
         {
             BackColor = AppTheme.Surface,
-            FlowDirection = FlowDirection.LeftToRight,
-            Location = new Point(16, 86),
-            Size = new Size(350, 38),
-            WrapContents = false,
+            BorderColor = AppTheme.HomeBorder,
+            BorderThickness = 1,
+            CornerRadius = 8,
+            Location = new Point(0, 0),
+            Padding = Padding.Empty,
+            Size = new Size(600, 294),
         };
-        accountCard.Controls.Add(dashboardAccountActions);
-        googleStatus = AppTheme.MutedLabel("Memeriksa konfigurasi Google di server…", 8.1f);
-        googleStatus.AutoSize = false;
-        googleStatus.Bounds = new Rectangle(19, 126, 320, 24);
-        accountCard.Controls.Add(googleStatus);
-        accountCard.Resize += (_, _) =>
-        {
-            var contentWidth = Math.Max(120, accountCard.ClientSize.Width - 36);
-            dashboardAccountDetail.Width = contentWidth;
-            googleStatus.Width = contentWidth;
-            dashboardAccountActions.Width = Math.Max(350, contentWidth);
-        };
+        page.Controls.Add(heroCard);
 
-        var securityCard = new RoundedPanel
+        var hero = new DashboardHeroArt
         {
-            BackColor = Color.FromArgb(240, 249, 255),
-            BorderColor = Color.FromArgb(186, 230, 253),
+            Location = new Point(0, 0),
+            Size = new Size(600, 237),
+        };
+        hero.Cursor = Cursors.Hand;
+        hero.Click += async (_, _) => await ConnectSelectedDeviceAsync(viewOnly: false);
+        heroCard.Controls.Add(hero);
+
+        var connectLabel = AppTheme.Label("Connect Desktop", 11.5f, Color.White, FontStyle.Regular);
+        connectLabel.Cursor = Cursors.Hand;
+        connectLabel.Click += async (_, _) => await ConnectSelectedDeviceAsync(viewOnly: false);
+        hero.Controls.Add(connectLabel);
+        var connectArrow = AppTheme.Label("\uE72A", 10.5f, Color.White);
+        connectArrow.AutoSize = false;
+        connectArrow.Font = AppTheme.IconFont(10.5f);
+        connectArrow.Size = new Size(24, 24);
+        connectArrow.TextAlign = ContentAlignment.MiddleCenter;
+        connectArrow.Cursor = Cursors.Hand;
+        connectArrow.Click += async (_, _) => await ConnectSelectedDeviceAsync(viewOnly: false);
+        hero.Controls.Add(connectArrow);
+        void CenterHero()
+        {
+            var totalWidth = connectLabel.Width + 8 + connectArrow.Width;
+            var left = (hero.ClientSize.Width - totalWidth) / 2;
+            connectLabel.Location = new Point(left, 181);
+            connectArrow.Location = new Point(left + connectLabel.Width + 4, 180);
+        }
+
+        hero.Resize += (_, _) => CenterHero();
+
+        var actionBar = new Panel
+        {
+            BackColor = AppTheme.Surface,
+            Location = new Point(0, 237),
+            Size = new Size(600, 57),
+        };
+        actionBar.Paint += (_, eventArgs) =>
+        {
+            using var pen = new Pen(AppTheme.HomeBorder);
+            eventArgs.Graphics.DrawLine(
+                pen,
+                0,
+                0,
+                Math.Max(0, actionBar.ClientSize.Width - 1),
+                0);
+        };
+        dashboardActions = new TableLayoutPanel
+        {
+            BackColor = AppTheme.Surface,
+            ColumnCount = 4,
             Dock = DockStyle.Fill,
             Margin = Padding.Empty,
-            Padding = new Padding(18, 14, 18, 14),
+            RowCount = 1,
         };
-        var securityTitle = AppTheme.Label("Keamanan sesi", 11f, AppTheme.Text, FontStyle.Bold);
-        securityTitle.Location = new Point(18, 12);
-        securityCard.Controls.Add(securityTitle);
-        var securityText = AppTheme.MutedLabel(
-            "Persetujuan selalu terjadi di Host. Kontrol Terpercaya hanya mempercepat persetujuan tampilan dan tetap dapat dicabut.",
-            8.4f);
-        securityText.AutoSize = false;
-        securityText.Bounds = new Rectangle(19, 40, 230, 62);
-        securityCard.Controls.Add(securityText);
-        var manageTrusted = new FlatButton
-        {
-            Size = new Size(160, 34),
-            Style = FlatButtonStyle.Secondary,
-            Text = "Kelola izin",
-        };
-        manageTrusted.Location = new Point(18, 110);
-        manageTrusted.Click += (_, _) => NavigateTo(AppPage.Trusted);
-        securityCard.Controls.Add(manageTrusted);
-        securityCard.Resize += (_, _) =>
-        {
-            securityText.Width = Math.Max(120, securityCard.ClientSize.Width - 36);
-        };
+        dashboardActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36.3f));
+        dashboardActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27f));
+        dashboardActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 29.8f));
+        dashboardActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 6.9f));
+        dashboardActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        actionBar.Controls.Add(dashboardActions);
+        heroCard.Controls.Add(actionBar);
+        RebuildDashboardActions();
 
-        summary.Controls.Add(accountCard, 0, 0);
-        summary.Controls.Add(securityCard, 1, 0);
-        grid.Controls.Add(summary, 0, 4);
+        var quickLabel = AppTheme.Label("Quick Launch", 9.4f, AppTheme.HomeText);
+        quickLabel.Font = AppFonts.CreateSemibold(9.4f);
+        quickLabel.Location = new Point(2, 312);
+        page.Controls.Add(quickLabel);
+        var quickPanel = new DashedPanel
+        {
+            Location = new Point(0, 344),
+            Size = new Size(600, 170),
+        };
+        var addLauncher = new AddLauncher();
+        addLauncher.Click += (_, _) =>
+            NavigateTo(accountApi is null ? AppPage.GetStarted : AppPage.Devices);
+        quickPanel.Controls.Add(addLauncher);
+        quickPanel.Resize += (_, _) =>
+            addLauncher.Location = new Point(
+                (quickPanel.ClientSize.Width - addLauncher.Width) / 2,
+                (quickPanel.ClientSize.Height - addLauncher.Height) / 2);
+        page.Controls.Add(quickPanel);
+
+        void LayoutDashboard()
+        {
+            var width = Math.Min(600, page.ClientSize.Width);
+            var left = Math.Max(0, (page.ClientSize.Width - width) / 2);
+            heroCard.Bounds = new Rectangle(left, 0, width, 294);
+            hero.Width = width;
+            actionBar.Bounds = new Rectangle(0, 237, width, 57);
+            quickLabel.Location = new Point(left + 2, 312);
+            quickPanel.Bounds = new Rectangle(
+                left,
+                344,
+                width,
+                Math.Min(170, Math.Max(120, page.ClientSize.Height - 344 - 16)));
+            CenterHero();
+        }
+
+        heroCard.Resize += (_, _) =>
+        {
+            hero.Width = heroCard.ClientSize.Width;
+            actionBar.Bounds = new Rectangle(
+                0,
+                237,
+                heroCard.ClientSize.Width,
+                Math.Max(40, heroCard.ClientSize.Height - 237));
+        };
+        page.Resize += (_, _) => LayoutDashboard();
+        LayoutDashboard();
         return page;
     }
 
-    private static RoundedPanel CreateStatCard(
-        string glyph,
-        string caption,
-        Color accent,
-        out Label valueLabel)
+    private Panel BuildGetStartedPage()
     {
-        var card = new RoundedPanel
+        var page = new Panel
         {
+            BackColor = AppTheme.HomeCanvas,
             Dock = DockStyle.Fill,
-            Padding = new Padding(16, 12, 16, 12),
         };
-        var icon = new Label
+        var content = new Panel
+        {
+            BackColor = AppTheme.HomeCanvas,
+            Size = new Size(600, 468),
+        };
+        page.Controls.Add(content);
+
+        var illustration = new GetStartedIllustration
+        {
+            Location = new Point(100, 0),
+            Size = new Size(400, 250),
+        };
+        content.Controls.Add(illustration);
+
+        var caption = AppTheme.Label(
+            "One-click remote control to any device on the same account — drag-and-drop file " +
+            "transfer and clipboard sharing for seamless, efficient operation",
+            10.2f,
+            AppTheme.HomeMuted,
+            autoSize: false);
+        caption.Bounds = new Rectangle(30, 258, 540, 48);
+        caption.TextAlign = ContentAlignment.MiddleCenter;
+        content.Controls.Add(caption);
+
+        var dots = new PageDots
+        {
+            Location = new Point(260, 315),
+            Size = new Size(80, 16),
+        };
+        content.Controls.Add(dots);
+
+        var googleButton = new ProviderButton(SignInProvider.Google, "Google")
+        {
+            Location = new Point(100, 348),
+            Size = new Size(230, 40),
+        };
+        googleButton.Click += async (_, _) => await SignInWithGoogleAsync();
+        content.Controls.Add(googleButton);
+        getStartedGoogleButton = googleButton;
+
+        var emailButton = new ProviderButton(SignInProvider.Email, "Email")
+        {
+            Location = new Point(350, 348),
+            Size = new Size(230, 40),
+        };
+        emailButton.Click += async (_, _) => await OpenEmailCodeLoginAsync();
+        content.Controls.Add(emailButton);
+        getStartedEmailButton = emailButton;
+
+        var terms = new LinkLabel
         {
             AutoSize = false,
-            BackColor = Color.Transparent,
-            Font = AppTheme.IconFont(15),
-            ForeColor = accent,
-            Location = new Point(16, 10),
-            Size = new Size(26, 26),
-            Text = glyph,
+            BackColor = AppTheme.HomeCanvas,
+            Font = AppTheme.Font(8.6f),
+            ForeColor = AppTheme.HomeMuted,
+            LinkColor = AppTheme.HomeAccent,
+            ActiveLinkColor = AppTheme.HomeAccent,
+            VisitedLinkColor = AppTheme.HomeAccent,
+            LinkBehavior = LinkBehavior.HoverUnderline,
+            Text = "By continuing, you agree to our Terms of Service and Privacy Policy.",
             TextAlign = ContentAlignment.MiddleCenter,
         };
-        card.Controls.Add(icon);
-        valueLabel = AppTheme.Label("—", 17f, AppTheme.Text, FontStyle.Bold);
-        valueLabel.Location = new Point(16, 36);
-        card.Controls.Add(valueLabel);
-        var captionLabel = AppTheme.MutedLabel(caption, 8.4f);
-        captionLabel.Location = new Point(17, 63);
-        card.Controls.Add(captionLabel);
-        return card;
+        var termsIndex = terms.Text.IndexOf("Terms of Service", StringComparison.Ordinal);
+        if (termsIndex >= 0)
+        {
+            terms.Links.Add(termsIndex, "Terms of Service".Length, "terms.html");
+        }
+
+        var privacyIndex = terms.Text.IndexOf("Privacy Policy", StringComparison.Ordinal);
+        if (privacyIndex >= 0)
+        {
+            terms.Links.Add(privacyIndex, "Privacy Policy".Length, "privacy.html");
+        }
+
+        terms.LinkClicked += (_, eventArgs) =>
+        {
+            if (eventArgs.Link?.LinkData is string path)
+            {
+                OpenSitePage(path);
+            }
+        };
+        content.Controls.Add(terms);
+
+        var consent = new ConsentCheckBox
+        {
+            Checked = preferences.ShareAnonymousUsage,
+            LineOne = "Help improve NexaDesk. Share anonymous data on the apps used during remote",
+            LineTwoPrefix = "sessions. You can change this in Settings at any time. ",
+            LinkText = "Learn more",
+            Location = new Point(60, 426),
+            Size = new Size(480, 38),
+        };
+        consent.CheckedChanged += (_, _) =>
+        {
+            preferences.ShareAnonymousUsage = consent.Checked;
+            var error = SavePreferences(preferences);
+            if (error is not null)
+            {
+                SetAccountNotice(error, error: true);
+            }
+        };
+        consent.LearnMoreClicked += (_, _) => OpenSitePage("privacy.html");
+        content.Controls.Add(consent);
+        getStartedConsent = consent;
+
+        void LayoutGetStarted()
+        {
+            var available = Math.Max(320, page.ClientSize.Width);
+            var width = Math.Min(600, available);
+            var left = Math.Max(0, (available - width) / 2);
+            content.Bounds = new Rectangle(left, 0, width, Math.Min(468, Math.Max(420, page.ClientSize.Height)));
+            var center = width / 2;
+            illustration.Location = new Point(center - illustration.Width / 2, 0);
+            caption.Bounds = new Rectangle(
+                Math.Max(0, center - 270),
+                258,
+                Math.Min(540, width),
+                48);
+            dots.Location = new Point(center - dots.Width / 2, 315);
+            googleButton.Location = new Point(center - 240, 348);
+            emailButton.Location = new Point(center + 10, 348);
+            terms.Bounds = new Rectangle(
+                Math.Max(0, center - 240),
+                400,
+                Math.Min(480, width),
+                20);
+            consent.Location = new Point(Math.Max(0, center - 240), 426);
+            consent.Width = Math.Min(480, width);
+        }
+
+        page.Resize += (_, _) => LayoutGetStarted();
+        LayoutGetStarted();
+        return page;
+    }
+
+    private void RebuildDashboardActions()
+    {
+        if (dashboardActions is null)
+        {
+            return;
+        }
+
+        dashboardActions.SuspendLayout();
+        var oldControls = dashboardActions.Controls.Cast<Control>().ToArray();
+        dashboardActions.Controls.Clear();
+        foreach (var control in oldControls)
+        {
+            control.Dispose();
+        }
+
+        var order = MoreToolsCatalog.NormalizeOrder(preferences.MoreToolsOrder);
+        for (var index = 0; index < 3; index++)
+        {
+            var tool = MoreToolsCatalog.Find(order[index]);
+            var actionButton = new HomeActionButton(tool.ActionGlyph, tool.Title)
+            {
+                AccessibleName = tool.Title,
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
+            };
+            var toolId = tool.Id;
+            actionButton.Click += async (_, _) => await InvokeMoreToolAsync(toolId);
+            dashboardActions.Controls.Add(actionButton, index, 0);
+        }
+
+        var gridAction = new HomeActionButton("\uE8A9", string.Empty)
+        {
+            AccessibleName = "More tools",
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            ShowSeparator = false,
+        };
+        gridAction.Click += (_, _) => OpenMoreToolsDialog();
+        dashboardActions.Controls.Add(gridAction, 3, 0);
+        dashboardActions.ResumeLayout();
+    }
+
+    private void OpenMoreToolsDialog()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        using var scrim = new ModalScrim(this);
+        using var dialog = new MoreToolsDialog(preferences.MoreToolsOrder, SaveMoreToolsOrder);
+        dialog.OrderChanged += (_, _) => RebuildDashboardActions();
+        scrim.Show(this);
+        string? selectedToolId;
+        try
+        {
+            // Own the dialog to the scrim so the dialog always stacks above it.
+            dialog.ShowDialog(scrim);
+            selectedToolId = dialog.SelectedToolId;
+        }
+        finally
+        {
+            if (scrim.Visible)
+            {
+                scrim.Close();
+            }
+        }
+
+        if (selectedToolId is not null)
+        {
+            _ = InvokeMoreToolAsync(selectedToolId);
+        }
+    }
+
+    private string? SaveMoreToolsOrder(IReadOnlyList<string> order)
+    {
+        var updated = preferences.Clone();
+        updated.MoreToolsOrder = MoreToolsCatalog.NormalizeOrder(order);
+        var error = SavePreferences(updated);
+        if (error is null)
+        {
+            return null;
+        }
+
+        const string prefix = "Tidak dapat menyimpan pengaturan:";
+        return error.StartsWith(prefix, StringComparison.Ordinal)
+            ? $"Could not save settings:{error[prefix.Length..]}"
+            : error;
+    }
+
+    private async Task InvokeMoreToolAsync(string toolId)
+    {
+        if (toolId == MoreToolsCatalog.FileTransfer)
+        {
+            await OpenFileTransferFromHomeAsync();
+            return;
+        }
+
+        if (toolId == MoreToolsCatalog.ViewMode)
+        {
+            await ConnectSelectedDeviceAsync(viewOnly: true);
+            return;
+        }
+
+        var tool = MoreToolsCatalog.Find(toolId);
+        var message = toolId switch
+        {
+            MoreToolsCatalog.Terminal =>
+                "Interactive Terminal is not available in this build yet. It will be added after file transfer is stable.",
+            MoreToolsCatalog.PortForwarding =>
+                "Port Forwarding is not available in this build yet.",
+            MoreToolsCatalog.WakeOnLan =>
+                "Wake-on-LAN is not available in this build yet.",
+            MoreToolsCatalog.Restart =>
+                "Restart is not available in this build yet.",
+            MoreToolsCatalog.ShutDown =>
+                "Shut Down is not available in this build yet.",
+            _ => $"{tool.Title} is not available in this build yet.",
+        };
+        MessageBox.Show(
+            this,
+            message,
+            tool.Title,
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private async Task ConnectSelectedDeviceAsync(bool viewOnly = false)
+    {
+        if (accountApi is null)
+        {
+            NavigateTo(AppPage.GetStarted);
+            return;
+        }
+
+        if (selectedDevice is null)
+        {
+            NavigateTo(AppPage.Devices);
+            return;
+        }
+
+        if (favoritesById.TryGetValue(selectedDevice.Id, out var favorite))
+        {
+            ConnectFavoriteDevice(favorite);
+            return;
+        }
+
+        if (IsCurrentDevice(selectedDevice))
+        {
+            await RequestAccountSessionAsync(
+                selectedDevice,
+                viewOnly: viewOnly,
+                selfSession: true);
+            return;
+        }
+
+        if (!IsRemoteDevice(selectedDevice))
+        {
+            SetAccountNotice("Select another PC registered on this account.");
+            NavigateTo(AppPage.Devices);
+            return;
+        }
+
+        await RequestAccountSessionAsync(selectedDevice, viewOnly: viewOnly);
+    }
+
+    private void SelectAccountDeviceForDesktop(
+        RemoteApiClient.DeviceResponse device,
+        bool navigateToDashboard = false)
+    {
+        try
+        {
+            if (IsDisposed || accountApi is null)
+            {
+                return;
+            }
+
+            var current = FindAccountDevice(device.Id) ?? device;
+            SelectDevice(current);
+            if (navigateToDashboard && currentPage != AppPage.Dashboard)
+            {
+                NavigateTo(AppPage.Dashboard);
+            }
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
+    private async Task OpenFileTransferFromHomeAsync()
+    {
+        if (accountViewer is { IsDisposed: false })
+        {
+            accountViewer.BringToFront();
+            accountViewer.ShowTransferWindow();
+            return;
+        }
+
+        if (hostNotices.FirstOrDefault(notice => !notice.IsDisposed) is { } hostNotice)
+        {
+            hostNotice.BringToFront();
+            hostNotice.ShowFileTransfer();
+            return;
+        }
+
+        if (accountTransferForm is { IsDisposed: false } activeTransfer)
+        {
+            activeTransfer.ShowWindow();
+            return;
+        }
+
+        if (accountApi is null || accountIdentity is null)
+        {
+            SetAccountNotice("Sign in to transfer files with another device.");
+            return;
+        }
+
+        if (selectedDevice is null)
+        {
+            SetAccountNotice("Select a remote device first for File Transfer.");
+            NavigateTo(AppPage.Devices);
+            return;
+        }
+
+        var device = FindAccountDevice(selectedDevice.Id) ?? selectedDevice;
+        if (IsCurrentDevice(device) || !IsRemoteDevice(device))
+        {
+            SetAccountNotice("Select another PC registered on this account for File Transfer.");
+            return;
+        }
+
+        if (requestedAccountSessionId is not null || activeControllerSessionId is not null)
+        {
+            SetAccountNotice("End the active view session before starting File Transfer.");
+            return;
+        }
+
+        if (activeTransferSessionId is not null)
+        {
+            SetAccountNotice("A File Transfer session is already starting.");
+            return;
+        }
+
+        if (!IsDeviceOnline(device))
+        {
+            SetAccountNotice($"{DisplayDeviceName(device.Name)} is offline. File Transfer needs the other PC online.");
+            return;
+        }
+
+        await StartStandaloneFileTransferAsync(device);
+    }
+
+    private async Task StartStandaloneFileTransferAsync(RemoteApiClient.DeviceResponse device)
+    {
+        if (accountApi is null || accountIdentity is null)
+        {
+            return;
+        }
+
+        var api = accountApi;
+        var identity = accountIdentity;
+        var cancellation = new CancellationTokenSource();
+        activeTransferCancellation = cancellation;
+        var sessionId = Guid.Empty;
+        FileTransferForm? transferForm = null;
+        try
+        {
+            ReportAccountActionStatus($"Requesting file transfer with {DisplayDeviceName(device.Name)}...");
+            var session = await api.RequestSessionAsync(
+                device.Id,
+                identity,
+                requestFullAccess: false,
+                cancellationToken: cancellation.Token,
+                selfSession: false,
+                transferOnly: true);
+            sessionId = session.Id;
+            if (session.Status != "Approved")
+            {
+                await AbortStandaloneTransferStartupAsync(sessionId, cancellation);
+                ReportAccountActionStatus("The Host did not approve the file transfer session.", error: true);
+                return;
+            }
+
+            activeTransferSessionId = session.Id;
+            ReportAccountActionStatus("Preparing the file transfer channel...");
+            FileTransferForm? form = null;
+            SessionDataChannel? dataChannel = null;
+            var attachError = "File transfer is unavailable.";
+            var attached = await SessionDataBootstrap.AttachAsync(
+                api,
+                identity,
+                DeviceKeyRole.Controller,
+                session.Id,
+                channel =>
+                {
+                    dataChannel = channel;
+                    form = new FileTransferForm(
+                        channel,
+                        DisplayDeviceName(device.Name),
+                        closeEndsSession: true);
+                },
+                message => attachError = message,
+                cancellation.Token,
+                preferDirect: true);
+            if (attached is null || form is null || dataChannel is null)
+            {
+                form?.Dispose();
+                dataChannel?.Dispose();
+                await AbortStandaloneTransferStartupAsync(session.Id, cancellation, form);
+                ReportAccountActionStatus(attachError, error: true);
+                return;
+            }
+
+            var readyForm = form;
+            var readyChannel = dataChannel;
+            transferForm = readyForm;
+            accountTransferForm = readyForm;
+            accountTransferChannel = readyChannel;
+            readyForm.FormClosed += async (_, _) =>
+            {
+                try
+                {
+                    cancellation.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                if (ReferenceEquals(accountTransferForm, readyForm))
+                {
+                    accountTransferForm = null;
+                }
+                if (ReferenceEquals(accountTransferChannel, readyChannel))
+                {
+                    accountTransferChannel = null;
+                }
+                if (ReferenceEquals(activeTransferCancellation, cancellation))
+                {
+                    activeTransferCancellation = null;
+                }
+                readyChannel.Dispose();
+                if (activeTransferSessionId == session.Id)
+                {
+                    activeTransferSessionId = null;
+                }
+                if (!accountClosing)
+                {
+                    await EndAccountControllerSessionAsync(session.Id);
+                    ReportAccountActionStatus("File transfer session ended.");
+                }
+                cancellation.Dispose();
+                UpdateDashboard();
+            };
+            _ = SessionLiveness.WatchAsync(
+                api,
+                session.Id,
+                () => PostToUi(() =>
+                {
+                    if (!accountClosing && !readyForm.IsDisposed)
+                    {
+                        readyForm.Shutdown();
+                    }
+                }),
+                cancellation.Token);
+            readyForm.Show();
+            readyForm.Activate();
+            ReportAccountActionStatus("File Transfer session is ready.");
+            UpdateDashboard();
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            await AbortStandaloneTransferStartupAsync(sessionId, cancellation, transferForm);
+            ReportAccountActionStatus("File Transfer was cancelled.", error: true);
+        }
+        catch (RemoteApiException ex)
+        {
+            await AbortStandaloneTransferStartupAsync(sessionId, cancellation, transferForm);
+            ReportAccountActionStatus($"Could not start File Transfer: {ex.Message}", error: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            await AbortStandaloneTransferStartupAsync(sessionId, cancellation, transferForm);
+            ReportAccountActionStatus($"The server is unavailable for File Transfer: {ex.Message}", error: true);
+        }
+        catch (TaskCanceledException ex)
+        {
+            await AbortStandaloneTransferStartupAsync(sessionId, cancellation, transferForm);
+            ReportAccountActionStatus($"The File Transfer request timed out: {ex.Message}", error: true);
+        }
+        catch (InvalidOperationException ex)
+        {
+            await AbortStandaloneTransferStartupAsync(sessionId, cancellation, transferForm);
+            ReportAccountActionStatus($"File Transfer could not start: {ex.Message}", error: true);
+        }
+    }
+
+    private async Task AbortStandaloneTransferStartupAsync(
+        Guid sessionId,
+        CancellationTokenSource cancellation,
+        FileTransferForm? startupForm = null)
+    {
+        try
+        {
+            cancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        if (activeTransferSessionId == sessionId)
+        {
+            activeTransferSessionId = null;
+        }
+        if (ReferenceEquals(activeTransferCancellation, cancellation))
+        {
+            activeTransferCancellation = null;
+        }
+        if (startupForm is not null)
+        {
+            if (ReferenceEquals(accountTransferForm, startupForm))
+            {
+                accountTransferForm = null;
+                accountTransferChannel?.Dispose();
+                accountTransferChannel = null;
+            }
+            if (!startupForm.IsDisposed)
+            {
+                startupForm.Dispose();
+            }
+        }
+        if (sessionId != Guid.Empty && !accountClosing)
+        {
+            await EndAccountControllerSessionAsync(sessionId);
+        }
+        cancellation.Dispose();
+    }
+
+    private void ShowAddDevicesHint()
+    {
+        MessageBox.Show(
+            this,
+            "Install NexaDesk on another PC, phone, or tablet and sign in with the same account. " +
+            "Each PC appears once and can act as both host and controller.",
+            "Add devices",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private void OpenSitePage(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo($"https://nexa-remote.cslink.web.id/{path}")
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            SetAccountNotice($"Halaman tidak dapat dibuka: {ex.Message}", error: true);
+        }
     }
 
     private Panel BuildDevicesPage()
     {
-        var page = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
-        var grid = new TableLayoutPanel
+        var page = new Panel
         {
-            BackColor = AppTheme.Canvas,
-            ColumnCount = 1,
+            BackColor = AppTheme.HomeCanvas,
             Dock = DockStyle.Fill,
-            RowCount = 3,
+            Padding = Padding.Empty,
         };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
-        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 304));
-        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        page.Controls.Add(grid);
 
-        var top = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
-        devicesSummary = AppTheme.MutedLabel("Masuk untuk memuat perangkat dari akun Anda.", 8.9f);
-        devicesSummary.AutoSize = false;
-        devicesSummary.Bounds = new Rectangle(2, 10, 520, 24);
-        top.Controls.Add(devicesSummary);
-        var refresh = new FlatButton
-        {
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Glyph = "\uE72C",
-            Size = new Size(124, 34),
-            Style = FlatButtonStyle.Secondary,
-            Text = "Muat ulang",
-        };
-        refresh.Click += async (_, _) => await RefreshDevicesAsync();
-        top.Controls.Add(refresh);
-        top.Resize += (_, _) =>
-        {
-            refresh.Location = new Point(Math.Max(0, top.ClientSize.Width - refresh.Width), 2);
-            devicesSummary.Width = Math.Max(220, refresh.Left - 16);
-        };
-        grid.Controls.Add(top, 0, 0);
-
-        var listCard = new RoundedPanel
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 14),
-            Padding = new Padding(8),
-        };
         deviceList = new FlowLayoutPanel
         {
             AutoScroll = true,
-            BackColor = AppTheme.Surface,
+            BackColor = AppTheme.HomeCanvas,
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
-            Padding = new Padding(2, 2, 2, 2),
+            Margin = Padding.Empty,
+            Padding = new Padding(0, 8, 0, 4),
             WrapContents = false,
         };
-        deviceList.Resize += (_, _) =>
+        deviceList.Resize += (_, _) => ResizeDeviceSections();
+        page.Controls.Add(deviceList);
+
+        devicesActionStatus = new Label
         {
-            var width = Math.Max(320, deviceList.ClientSize.Width - 18);
-            foreach (Control control in deviceList.Controls)
-            {
-                control.Width = width;
-            }
+            AutoSize = false,
+            BackColor = AppTheme.HomeCanvas,
+            Dock = DockStyle.Bottom,
+            Font = AppTheme.Font(8.2f),
+            ForeColor = AppTheme.HomeMuted,
+            Height = 22,
+            Padding = new Padding(2, 0, 0, 2),
+            TextAlign = ContentAlignment.MiddleLeft,
+            Visible = false,
         };
-        listCard.Controls.Add(deviceList);
+        page.Controls.Add(devicesActionStatus);
+
+        devicesSummary = AppTheme.MutedLabel(string.Empty, 8.4f);
+        devicesSummary.AutoSize = false;
+        devicesSummary.BackColor = AppTheme.HomeCanvas;
+        devicesSummary.Dock = DockStyle.Top;
+        devicesSummary.Height = 22;
+        devicesSummary.Padding = new Padding(2, 2, 0, 0);
+        devicesSummary.Visible = false;
+        page.Controls.Add(devicesSummary);
+
         devicesEmptyState = new Label
         {
             AutoSize = false,
-            BackColor = AppTheme.Surface,
+            BackColor = AppTheme.HomeCanvas,
             Font = AppTheme.Font(9.3f),
-            ForeColor = AppTheme.Muted,
-            Text = "Belum ada perangkat yang ditampilkan.\nMasuk ke akun untuk melihat Host dan Controller yang terdaftar.",
+            ForeColor = AppTheme.HomeMuted,
+            Text = "No devices yet.\nSign in on another PC with the same account to add it here.",
             TextAlign = ContentAlignment.MiddleCenter,
         };
-        listCard.Controls.Add(devicesEmptyState);
+        page.Controls.Add(devicesEmptyState);
         devicesEmptyState.BringToFront();
-        listCard.Resize += (_, _) =>
+        page.Resize += (_, _) =>
         {
             devicesEmptyState.Bounds = new Rectangle(
-                24,
-                24,
-                Math.Max(100, listCard.ClientSize.Width - 48),
-                Math.Max(80, listCard.ClientSize.Height - 48));
+                0,
+                44,
+                page.ClientSize.Width,
+                Math.Max(120, page.ClientSize.Height - 88));
         };
-        grid.Controls.Add(listCard, 0, 1);
 
-        var detail = new RoundedPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(20, 16, 20, 16),
-        };
-        selectedDeviceName = AppTheme.Label(
-            "Pilih perangkat",
-            13f,
-            AppTheme.Text,
-            FontStyle.Bold);
-        selectedDeviceName.Location = new Point(20, 14);
-        detail.Controls.Add(selectedDeviceName);
-        selectedDeviceMeta = AppTheme.MutedLabel(
-            "Detail perangkat akan muncul di sini.",
-            8.6f);
-        selectedDeviceMeta.Location = new Point(21, 40);
-        detail.Controls.Add(selectedDeviceMeta);
-
-        devicePreviewStatus = new Label
-        {
-            AutoSize = false,
-            BackColor = AppTheme.SurfaceAlt,
-            Font = AppTheme.Font(8.8f),
-            ForeColor = AppTheme.Muted,
-            Padding = new Padding(14, 10, 14, 10),
-            Text = "Pilih Host lain pada daftar untuk meminta sesi tampilan.",
-        };
-        devicePreviewStatus.Bounds = new Rectangle(20, 68, 500, 74);
-        detail.Controls.Add(devicePreviewStatus);
-
-        var actions = new FlowLayoutPanel
-        {
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
-            BackColor = AppTheme.Surface,
-            FlowDirection = FlowDirection.LeftToRight,
-            Size = new Size(356, 38),
-            WrapContents = false,
-        };
-        viewModeButton = new FlatButton
-        {
-            Enabled = false,
-            Glyph = "\uE7F4",
-            Margin = new Padding(0, 0, 8, 0),
-            Size = new Size(184, 36),
-            Style = FlatButtonStyle.Primary,
-            Text = "Mulai mode tampilan",
-        };
-        viewModeButton.Click += async (_, _) =>
-        {
-            if (selectedDevice is not null)
-            {
-                await RequestAccountSessionAsync(selectedDevice);
-            }
-        };
-        deviceSupportButton = new FlatButton
-        {
-            Margin = Padding.Empty,
-            Size = new Size(156, 36),
-            Style = FlatButtonStyle.Secondary,
-            Text = "Remote Support",
-        };
-        deviceSupportButton.Click += (_, _) => NavigateTo(AppPage.Support);
-        actions.Controls.Add(viewModeButton);
-        actions.Controls.Add(deviceSupportButton);
-        detail.Controls.Add(actions);
-        requestFullAccess = new CheckBox
-        {
-            AutoSize = false,
-            Enabled = false,
-            Font = AppTheme.Font(8.6f),
-            ForeColor = AppTheme.Muted,
-            Location = new Point(20, 120),
-            Size = new Size(300, 36),
-            Text = "Minta akses penuh (kendali keyboard/mouse)",
-        };
-        detail.Controls.Add(requestFullAccess);
-        detail.Resize += (_, _) =>
-        {
-            var actionsTop = Math.Max(112, detail.ClientSize.Height - actions.Height - 16);
-            actions.Location = new Point(
-                Math.Max(20, detail.ClientSize.Width - actions.Width - 20),
-                actionsTop);
-            requestFullAccess.Location = new Point(20, Math.Max(146, actionsTop - 42));
-            requestFullAccess.Width = Math.Max(180, detail.ClientSize.Width - 40);
-            devicePreviewStatus.Width = Math.Max(180, detail.ClientSize.Width - 40);
-        };
-        grid.Controls.Add(detail, 0, 2);
         return page;
     }
 
+    private void ResizeDeviceSections()
+    {
+        var width = DeviceListWidth();
+        foreach (Control control in deviceList.Controls)
+        {
+            control.Width = width;
+        }
+    }
+
+    private int DeviceListWidth() =>
+        Math.Max(
+            320,
+            deviceList.ClientSize.Width -
+            (deviceList.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0) -
+            1);
     private Panel BuildTrustedPage()
     {
-        var page = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
-        trustedBody = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
-        trustedSignedOut = new Panel { BackColor = AppTheme.Canvas, Dock = DockStyle.Fill };
-
+        var page = new Panel
+        {
+            BackColor = AppTheme.FavoriteCanvas,
+            Dock = DockStyle.Fill
+        };
+        trustedBody = new Panel
+        {
+            BackColor = AppTheme.FavoriteCanvas,
+            Dock = DockStyle.Fill
+        };
+        trustedSignedOut = new Panel
+        {
+            BackColor = AppTheme.FavoriteCanvas,
+            Dock = DockStyle.Fill
+        };
         var card = new RoundedPanel
         {
             BackColor = AppTheme.Surface,
-            Size = new Size(540, 226),
+            BorderColor = Color.FromArgb(230, 235, 241),
+            CornerRadius = 10,
+            Padding = Padding.Empty,
+            Size = new Size(460, 214),
         };
-        var title = AppTheme.Label("Masuk untuk mengelola izin", 13f, AppTheme.Text, FontStyle.Bold);
-        title.Location = new Point(26, 24);
+        var icon = new RoundedPanel
+        {
+            BackColor = Color.FromArgb(234, 244, 254),
+            BorderThickness = 0,
+            CornerRadius = 10,
+            Location = new Point(30, 26),
+            Padding = Padding.Empty,
+            Size = new Size(46, 46),
+        };
+        icon.Controls.Add(new Label
+        {
+            BackColor = Color.Transparent,
+            Dock = DockStyle.Fill,
+            Font = AppTheme.IconFont(18f),
+            ForeColor = Color.FromArgb(59, 130, 246),
+            Text = "\uE7F4",
+            TextAlign = ContentAlignment.MiddleCenter,
+        });
+        card.Controls.Add(icon);
+        var title = AppTheme.Label("Sign in to save remote devices", 13.5f, AppTheme.HomeText, FontStyle.Bold);
+        title.Location = new Point(30, 86);
         card.Controls.Add(title);
-        var description = AppTheme.MutedLabel(
-            "Kontrol Terpercaya disimpan pada akun Host. Setelah masuk, Anda dapat meninjau Controller " +
-            "yang boleh menyetujui sesi tampilan secara otomatis dan mencabut izinnya kapan saja.",
-            8.8f);
-        description.AutoSize = false;
-        description.Bounds = new Rectangle(27, 56, 486, 58);
+        var description = AppTheme.MutedLabel("Save devices for quicker Remote Support.", 9.5f);
+        description.Location = new Point(31, 114);
         card.Controls.Add(description);
         var signIn = new FlatButton
         {
-            Glyph = "\uE77B",
-            Location = new Point(26, 140),
-            Size = new Size(190, 38),
+            CornerRadius = 6,
+            Font = AppTheme.Font(9.6f),
+            Location = new Point(30, 148),
+            Size = new Size(126, 36),
             Style = FlatButtonStyle.Primary,
-            Text = "Masuk atau buat akun",
+            Text = "Sign In",
         };
-        signIn.Click += async (_, _) => await OpenAccountAsync(createAccount: false);
+        signIn.Click += async (_, _) => await OpenEmailCodeLoginAsync();
         card.Controls.Add(signIn);
-        var note = AppTheme.MutedLabel(
-            "Izin tidak pernah memberi kendali input tanpa persetujuan Host.",
-            8.2f);
-        note.Location = new Point(27, 188);
-        card.Controls.Add(note);
-
         trustedSignedOut.Controls.Add(card);
-        trustedSignedOut.Resize += (_, _) =>
-            card.Location = new Point(
-                Math.Max(0, (trustedSignedOut.ClientSize.Width - card.Width) / 2),
-                Math.Max(0, (trustedSignedOut.ClientSize.Height - card.Height) / 2));
+        trustedSignedOut.Resize += (_, _) => card.Location = new Point(
+            Math.Max(0, (trustedSignedOut.ClientSize.Width - card.Width) / 2),
+            Math.Max(0, (trustedSignedOut.ClientSize.Height - card.Height) / 2 - 20));
         page.Controls.Add(trustedBody);
         page.Controls.Add(trustedSignedOut);
         trustedBody.Visible = false;
         return page;
     }
-
     private Panel BuildUpdateOverlay()
     {
         var overlay = new Panel
@@ -920,7 +1623,7 @@ internal sealed class HomeForm : Form
             BackColor = AppTheme.Surface,
             Size = new Size(528, 292),
         };
-        updateTitle = AppTheme.Label("Memperbarui Nexa Remote", 14f, AppTheme.Text, FontStyle.Bold);
+        updateTitle = AppTheme.Label("Memperbarui NexaDesk", 14f, AppTheme.Text, FontStyle.Bold);
         updateTitle.Location = new Point(28, 24);
         card.Controls.Add(updateTitle);
         updateStage = AppTheme.Label("Memeriksa pembaruan…", 9.8f, AppTheme.Accent, FontStyle.Bold);
@@ -947,13 +1650,10 @@ internal sealed class HomeForm : Form
         updatePercent = AppTheme.Label("0%", 9f, AppTheme.Text, FontStyle.Bold);
         updatePercent.Location = new Point(29, 150);
         card.Controls.Add(updatePercent);
-        var note = AppTheme.MutedLabel(
-            "Installer diverifikasi dengan SHA-256 sebelum dibuka. Pemasangan tetap meminta konfirmasi Windows.",
-            8.1f);
+        var note = AppTheme.MutedLabel("Installer diverifikasi dengan SHA-256 sebelum dibuka. Pemasangan tetap meminta konfirmasi Windows.", 8.1f);
         note.AutoSize = false;
         note.Bounds = new Rectangle(29, 178, 468, 34);
         card.Controls.Add(note);
-
         updateCancelButton = new FlatButton
         {
             Size = new Size(112, 36),
@@ -962,11 +1662,11 @@ internal sealed class HomeForm : Form
         };
         updateCancelButton.Location = new Point(272, 226);
         updateCancelButton.Click += (_, _) =>
-        {
-            updateCancelButton.Enabled = false;
-            updateStage.Text = "Membatalkan unduhan…";
-            updateCancellation?.Cancel();
-        };
+       {
+           updateCancelButton.Enabled = false;
+           updateStage.Text = "Membatalkan unduhan…";
+           updateCancellation?.Cancel();
+       };
         card.Controls.Add(updateCancelButton);
         updateCloseButton = new FlatButton
         {
@@ -977,31 +1677,65 @@ internal sealed class HomeForm : Form
         };
         updateCloseButton.Location = new Point(390, 226);
         updateCloseButton.Click += (_, _) =>
-        {
-            updateOverlay.Visible = false;
-            updateOverlay.SendToBack();
-        };
+       {
+           updateOverlay.Visible = false;
+           updateOverlay.SendToBack();
+       };
         card.Controls.Add(updateCloseButton);
-
         overlay.Controls.Add(card);
-        overlay.Resize += (_, _) =>
-            card.Location = new Point(
-                Math.Max(0, (overlay.ClientSize.Width - card.Width) / 2),
-                Math.Max(0, (overlay.ClientSize.Height - card.Height) / 2));
+        overlay.Resize += (_, _) => card.Location = new Point(Math.Max(0, (overlay.ClientSize.Width - card.Width) / 2), Math.Max(0, (overlay.ClientSize.Height - card.Height) / 2));
         return overlay;
     }
-
     private void EnsureSupportView()
     {
-        if (supportView is not null)
+        if (supportView is null)
+        {
+            supportView = new RemoteSupportView(
+                accountApi,
+                accountDevice,
+                accountIdentity,
+                SavePreferences)
+            {
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
+            };
+            supportView.LoginRequested += HandleSupportLoginRequested;
+            supportView.AccountDeviceConnectRequested += HandleSupportAccountDeviceRequested;
+            supportPage.Controls.Add(supportView);
+            supportView.UpdateAccountDevices(accountDevices);
+            return;
+        }
+
+        supportView.UpdateAccount(accountApi, accountDevice, accountIdentity);
+        supportView.UpdateAccountDevices(accountDevices);
+    }
+
+    private void HandleSupportAccountDeviceRequested(
+        object? sender,
+        RemoteApiClient.DeviceResponse device)
+    {
+        if (IsDisposed || accountApi is null || accountIdentity is null)
         {
             return;
         }
 
-        supportView = new RemoteSupportView { Dock = DockStyle.Fill };
-        supportPage.Controls.Add(supportView);
+        var current = FindAccountDevice(device.Id) ?? device;
+        SelectAccountDeviceForDesktop(current);
     }
+    private async void HandleSupportLoginRequested(object? sender, RemoteSupportLoginReason reason)
+    {
+        if (accountRequestInProgress)
+        {
+            supportView?.CancelPendingAction();
+            return;
+        }
 
+        await OpenOtherLoginMethodsAsync(returnToSupport: true);
+        if (accountApi is null)
+        {
+            supportView?.CancelPendingAction();
+        }
+    }
     private void EnsureSettingsView()
     {
         if (settingsView is not null)
@@ -1009,39 +1743,62 @@ internal sealed class HomeForm : Form
             settingsView.RefreshFromPreferences(preferences);
             return;
         }
-
-        settingsView = new SettingsView(preferences, SavePreferences) { Dock = DockStyle.Fill };
-        settingsView.ManageTrustedControllersRequested += (_, _) => NavigateTo(AppPage.Trusted);
-        settingsView.OpenRemoteSupportRequested += (_, _) => NavigateTo(AppPage.Support);
-        settingsView.CheckForUpdatesRequested += async (_, _) => await CheckForUpdatesAsync();
+        settingsView = new SettingsView(preferences, SavePreferences)
+        {
+            Dock = DockStyle.Fill
+        };
         settingsPage.Controls.Add(settingsView);
     }
-
     private void EnsureTrustedView()
     {
-        if (accountApi is null || accountHostIdentity is null)
+        if (accountApi is null || accountIdentity is null)
         {
             ResetTrustedView();
             trustedBody.Visible = false;
             trustedSignedOut.Visible = true;
             return;
         }
-
         trustedSignedOut.Visible = false;
         trustedBody.Visible = true;
-        if (trustedView is not null &&
-            ReferenceEquals(trustedViewApi, accountApi) &&
-            trustedViewIdentity?.Fingerprint == accountHostIdentity.Fingerprint)
+        if (trustedView is null)
         {
-            _ = trustedView.RefreshAsync();
-            return;
+            trustedView = new FavoriteDeviceView(
+                preferences,
+                SavePreferences,
+                ConnectFavoriteDevice)
+            {
+                Dock = DockStyle.Fill
+            };
+            trustedBody.Controls.Add(trustedView);
         }
+        else
+        {
+            trustedView.RefreshFavorites();
+        }
+    }
 
-        ResetTrustedView();
-        trustedView = new TrustedControllersView(accountApi, accountHostIdentity) { Dock = DockStyle.Fill };
-        trustedViewApi = accountApi;
-        trustedViewIdentity = accountHostIdentity;
-        trustedBody.Controls.Add(trustedView);
+    private async void ConnectFavoriteDevice(FavoriteDevice favorite)
+    {
+        try
+        {
+            NavigateTo(AppPage.Support);
+            if (supportView is not null)
+            {
+                await supportView.ConnectToFavoriteAsync(
+                    favorite.DeviceId,
+                    favorite.VerificationCode);
+            }
+        }
+        catch (Exception ex) when (
+            ex is ObjectDisposedException or InvalidOperationException)
+        {
+            MessageBox.Show(
+                this,
+                $"Could not start the remote session.\n\n{ex.Message}",
+                "Favorite Device",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
     }
 
     private void ResetTrustedView()
@@ -1052,14 +1809,50 @@ internal sealed class HomeForm : Form
             trustedView.Dispose();
             trustedView = null;
         }
-
-        trustedViewApi = null;
-        trustedViewIdentity = null;
     }
-
     private void NavigateTo(AppPage page)
     {
         currentPage = page;
+        if (headerPanel is not null)
+        {
+            var headerMargin = page == AppPage.Settings
+                ? new Padding(0, 3, 3, 3)
+                : new Padding(3);
+            if (headerPanel.Margin != headerMargin)
+            {
+                headerPanel.Margin = headerMargin;
+            }
+        }
+        var targetPadding = page == AppPage.Settings
+            ? new Padding(37, 0, 0, 16)
+            : new Padding(37, 0, 37, 16);
+        if (mainArea is not null && mainArea.Padding != targetPadding)
+        {
+            mainArea.Padding = targetPadding;
+        }
+
+        var canvas = page switch
+        {
+            AppPage.Settings => SettingsView.SettingsCanvas,
+            AppPage.Trusted => AppTheme.FavoriteCanvas,
+            _ => AppTheme.HomeCanvas,
+        };
+        if (mainArea is not null)
+        {
+            mainArea.BackColor = canvas;
+        }
+        if (headerPanel is not null)
+        {
+            headerPanel.BackColor = canvas;
+        }
+        if (pageHost is not null)
+        {
+            pageHost.BackColor = canvas;
+        }
+        if (settingsPage is not null)
+        {
+            settingsPage.BackColor = canvas;
+        }
         if (page == AppPage.Support)
         {
             EnsureSupportView();
@@ -1072,38 +1865,42 @@ internal sealed class HomeForm : Form
         {
             EnsureTrustedView();
         }
-
+        getStartedPage.Visible = page == AppPage.GetStarted;
         dashboardPage.Visible = page == AppPage.Dashboard;
         devicesPage.Visible = page == AppPage.Devices;
         supportPage.Visible = page == AppPage.Support;
         trustedPage.Visible = page == AppPage.Trusted;
-        settingsPage.Visible = page == AppPage.Settings;
-
-        dashboardNav.Selected = page == AppPage.Dashboard;
-        devicesNav.Selected = page == AppPage.Devices;
-        supportNav.Selected = page == AppPage.Support;
-        trustedNav.Selected = page == AppPage.Trusted;
-        settingsNav.Selected = page == AppPage.Settings;
-
-        (pageTitle.Text, pageSubtitle.Text) = page switch
+        if (settingsPage is not null)
         {
-            AppPage.Devices => (
-                "Perangkat",
-                "Host dan Controller yang terdaftar pada akun ini."),
-            AppPage.Support => (
-                "Remote Support",
-                "Berbagi layar dengan kode sementara; Host tetap memegang kendali."),
-            AppPage.Trusted => (
-                "Kontrol Terpercaya",
-                "Controller yang dapat menyetujui sesi tampilan secara otomatis."),
-            AppPage.Settings => (
-                "Pengaturan",
-                "Preferensi aplikasi, keamanan, dan pembaruan."),
-            _ => (
-                "Beranda",
-                "Ringkasan akun, perangkat, dan sesi Nexa Remote."),
+            settingsPage.Visible = page == AppPage.Settings;
+        }
+        getStartedNav.Selected = page == AppPage.GetStarted;
+        devicesNav.Selected = page == AppPage.Devices;
+        startSessionNav.Selected = page == AppPage.Support;
+        trustedNav.Selected = page == AppPage.Trusted;
+        foreach (var row in sidebarDeviceRowsById)
+        {
+            row.Value.Selected = selectedDevice?.Id == row.Key;
+        }
+        var (title, subtitle) = page switch
+        {
+            AppPage.GetStarted => ("Get Started", "Sign in to access all your devices."),
+            AppPage.Devices => ("All Devices", "One entry per PC, ready for host and controller use."),
+            AppPage.Support => ("Remote Support", "Share your screen with a temporary code; the host stays in control."),
+            AppPage.Trusted => ("Favorite Device", "Devices you can start sessions with quickly."),
+            AppPage.Settings => ("Settings", "App preferences, security, and updates."),
+            _ => (DisplayDeviceName(selectedDevice?.Name ?? Environment.MachineName), "Remote Access overview."),
         };
-
+        pageTitle.Font = page == AppPage.Settings ? settingsPageTitleFont : pageTitleFont;
+        pageTitle.Text = title;
+        pageSubtitle.Text = subtitle;
+        pageSubtitle.Visible = false;
+        connectionPill.Visible = page == AppPage.Dashboard;
+        pageMenuButton.Visible = page == AppPage.Dashboard;
+        devicesAddButton.Visible = page == AppPage.Devices;
+        favoriteAddButton.Visible = page == AppPage.Trusted && accountApi is not null;
+        updatePill.Visible = false;
+        UpdateConnectionState();
         if (page == AppPage.Dashboard)
         {
             UpdateDashboard();
@@ -1111,241 +1908,173 @@ internal sealed class HomeForm : Form
         else if (page == AppPage.Devices)
         {
             UpdateDevicesSummary();
-            if (accountApi is not null && accountDevices.Count == 0 && !accountSessionPolling)
+            if (accountApi is not null && !accountSessionPolling)
             {
                 _ = RefreshDevicesAsync();
             }
         }
     }
-
     private void RebuildAccountActions()
     {
-        accountActions.SuspendLayout();
-        dashboardAccountActions.SuspendLayout();
-        accountActions.Controls.Clear();
-        dashboardAccountActions.Controls.Clear();
-
-        if (accountApi is null)
-        {
-            sidebarGoogleButton = CreateAccountButton(
-                "Masuk dengan Google",
-                208,
-                FlatButtonStyle.Primary,
-                SignInWithGoogleAsync);
-            accountActions.Controls.Add(sidebarGoogleButton);
-            accountActions.Controls.Add(CreateAccountButton(
-                "Buat akun dengan Email",
-                208,
-                FlatButtonStyle.Secondary,
-                () => OpenAccountAsync(createAccount: true)));
-            accountActions.Controls.Add(CreateAccountButton(
-                "Masuk dengan Email",
-                208,
-                FlatButtonStyle.Secondary,
-                () => OpenAccountAsync(createAccount: false)));
-
-            dashboardGoogleButton = CreateAccountButton(
-                "Google",
-                112,
-                FlatButtonStyle.Secondary,
-                SignInWithGoogleAsync);
-            dashboardAccountActions.Controls.Add(dashboardGoogleButton);
-            dashboardAccountActions.Controls.Add(CreateAccountButton(
-                "Buat akun",
-                104,
-                FlatButtonStyle.Secondary,
-                () => OpenAccountAsync(createAccount: true)));
-            dashboardAccountActions.Controls.Add(CreateAccountButton(
-                "Masuk email",
-                112,
-                FlatButtonStyle.Primary,
-                () => OpenAccountAsync(createAccount: false)));
-        }
-        else
-        {
-            sidebarGoogleButton = null;
-            dashboardGoogleButton = null;
-            accountActions.Controls.Add(CreateAccountButton(
-                "Keluar / ganti akun",
-                208,
-                FlatButtonStyle.Secondary,
-                ChangeAccountAsync));
-            dashboardAccountActions.Controls.Add(CreateAccountButton(
-                "Keluar / ganti akun",
-                168,
-                FlatButtonStyle.Secondary,
-                ChangeAccountAsync));
-        }
-
-        accountActions.ResumeLayout();
-        dashboardAccountActions.ResumeLayout();
+        accountPanel.Height = 106;
         UpdateGoogleButtons();
         UpdateDashboard();
     }
-
-    private static FlatButton CreateAccountButton(
-        string text,
-        int width,
-        FlatButtonStyle style,
-        Func<Task> action)
-    {
-        var button = new FlatButton
-        {
-            Margin = new Padding(0, 0, 6, 4),
-            Size = new Size(width, 34),
-            Style = style,
-            Text = text,
-        };
-        button.Click += async (_, _) => await action();
-        return button;
-    }
-
     private void UpdateGoogleButtons()
     {
-        var configured = !string.IsNullOrWhiteSpace(googleClientId);
-        var enabled = configured && !accountRequestInProgress;
-        if (sidebarGoogleButton is not null)
+        if (getStartedGoogleButton is not null)
         {
-            sidebarGoogleButton.Enabled = enabled;
-            sidebarGoogleButton.Text = configured ? "Masuk dengan Google" : "Google belum siap";
+            getStartedGoogleButton.Enabled = !accountRequestInProgress;
+            getStartedGoogleButton.Text = "Google";
         }
-
-        if (dashboardGoogleButton is not null)
+        if (getStartedEmailButton is not null)
         {
-            dashboardGoogleButton.Enabled = enabled;
-            dashboardGoogleButton.Text = "Google";
-        }
-
-        if (accountApi is null)
-        {
-            googleStatus.Text = googleClientId is null
-                ? "Google belum dikonfigurasi pada server. Login Email tetap tersedia."
-                : "Login Google membuka browser default untuk memilih akun.";
+            getStartedEmailButton.Enabled = !accountRequestInProgress;
         }
     }
-
-    private void SetAccountActionsEnabled(bool enabled)
-    {
-        foreach (Control control in accountActions.Controls)
-        {
-            control.Enabled = enabled;
-        }
-
-        foreach (Control control in dashboardAccountActions.Controls)
-        {
-            control.Enabled = enabled;
-        }
-
-        if (enabled)
-        {
-            UpdateGoogleButtons();
-        }
-    }
-
     private void UpdateDashboard()
     {
         var signedIn = accountApi is not null;
-        accountStatus.Text = signedIn ? accountEmail ?? "Akun aktif" : "Belum masuk";
-        accountDetail.Text = signedIn
-            ? $"{accountDevices.Count} perangkat · sesi tetap berjalan saat jendela ditutup."
-            : "Gunakan kode sementara atau masuk untuk mengelola perangkat.";
-        dashboardAccountTitle.Text = signedIn ? accountEmail ?? "Akun aktif" : "Belum masuk";
-        dashboardAccountDetail.Text = signedIn
-            ? $"{accountDevices.Count} identitas perangkat terdaftar pada akun ini."
-            : "Masuk agar perangkat lain dapat ditemukan dan sesi dapat dimulai.";
-        dashboardDeviceCount.Text = signedIn ? accountDevices.Count.ToString() : "—";
-
-        var hostShares = accountShareTasks.Count;
-        dashboardSessionStatus.Text = requestedAccountSessionId is not null
-            ? "Menunggu"
-            : activeControllerSessionId is not null
-                ? "Tampilan"
-                : hostShares > 0
-                    ? "Berbagi"
-                    : "Siaga";
-        dashboardSecurityStatus.Text = "Host";
-
-        if (signedIn)
-        {
-            connectionPill.Text = "Akun aktif";
-            connectionPill.PillColor = AppTheme.SuccessSoft;
-            connectionPill.TextColor = AppTheme.Success;
-        }
-        else
-        {
-            connectionPill.Text = "Mode tanpa akun";
-            connectionPill.PillColor = AppTheme.WarningSoft;
-            connectionPill.TextColor = AppTheme.Warning;
-        }
+        accountAvatar.Initials = signedIn ? InitialsFor(accountEmail) : string.Empty;
+        accountStatus.Text = signedIn ? accountEmail ?? "Account" : "Log In";
+        accountDetail.Text = signedIn ? "Open source" : "Start Remote Access";
+        accountDetail.ForeColor = AppTheme.HomeMuted;
+        ApplyRemoteAccessVisibility();
+        UpdateConnectionState();
     }
-
-    private void UpdateDevicesSummary()
+    private void UpdateConnectionState()
     {
         if (accountApi is null)
         {
-            devicesSummary.Text = "Masuk untuk memuat perangkat dari akun Anda.";
+            connectionPill.Text = "Not signed in";
+            connectionPill.Width = 88;
+            connectionPill.PillColor = Color.FromArgb(243, 244, 246);
+            connectionPill.TextColor = AppTheme.HomeMuted;
+            connectionPill.DotColor = Color.FromArgb(156, 163, 175);
+            connectionPill.BorderColor = Color.Transparent;
+            connectionPill.ShowDot = false;
             return;
         }
 
-        devicesSummary.Text = accountDevices.Count == 0
-            ? "Belum ada perangkat terdaftar di akun ini."
-            : $"{accountDevices.Count} perangkat terdaftar · status online langsung belum tersedia.";
+        var isFavorite = selectedDevice is not null && favoritesById.ContainsKey(selectedDevice.Id);
+        var current = selectedDevice is null || IsCurrentDevice(selectedDevice);
+        var online = current || isFavorite || IsDeviceOnline(selectedDevice!);
+        connectionPill.Text = online ? "Ready" : "Offline";
+        connectionPill.Width = online ? 64 : 68;
+        connectionPill.PillColor = online ? Color.FromArgb(23, 26, 31) : Color.FromArgb(75, 85, 99);
+        connectionPill.TextColor = Color.White;
+        connectionPill.DotColor = online ? Color.FromArgb(34, 197, 94) : Color.FromArgb(209, 213, 219);
+        connectionPill.BorderColor = Color.Transparent;
+        connectionPill.ShowDot = true;
     }
+    private void UpdateDevicesSummary()
+    {
+        devicesSummary.Visible = false;
+        if (accountApi is null)
+        {
+            devicesSummary.Text = "Sign in to load the devices on your account.";
+            return;
+        }
 
+        var count = accountDevices.Count + favoritesById.Count;
+        devicesSummary.Text = count == 0
+            ? "No other devices registered on this account yet."
+            : $"{count} device{(count == 1 ? string.Empty : "s")} · same-account PCs and saved favorites.";
+    }
     private async Task InitializeAsync()
     {
         await RestoreAccountSessionAsync();
         await LoadGoogleConfigurationAsync();
+        await LoadGitHubConfigurationAsync();
         if (preferences.AutomaticUpdateChecks)
         {
             await CheckForUpdatesAsync(automatic: true);
         }
     }
-
     private async Task LoadGoogleConfigurationAsync()
     {
+        googleConfigLoadFailed = false;
+        googleConfigLoadError = null;
         try
         {
             using var client = new RemoteApiClient();
             var config = await client.GetGoogleOAuthConfigAsync();
             googleClientId = config.Enabled ? config.ClientId : null;
-            UpdateGoogleButtons();
         }
         catch (RemoteApiException ex)
         {
             googleClientId = null;
-            UpdateGoogleButtons();
-            googleStatus.Text = $"Google belum tersedia di server ({ex.Message}). Login Email tetap tersedia.";
+            googleConfigLoadFailed = true;
+            googleConfigLoadError = ex.Message;
         }
         catch (HttpRequestException ex)
         {
             googleClientId = null;
-            UpdateGoogleButtons();
-            googleStatus.Text = $"Tidak dapat memeriksa Google di server: {ex.Message}";
+            googleConfigLoadFailed = true;
+            googleConfigLoadError = ex.Message;
         }
-        catch (TaskCanceledException ex)
+        catch (TaskCanceledException)
         {
             googleClientId = null;
-            UpdateGoogleButtons();
-            googleStatus.Text = $"Pemeriksaan Google melewati batas waktu: {ex.Message}";
+            googleConfigLoadFailed = true;
+            googleConfigLoadError = "Permintaan ke server melewati batas waktu.";
+        }
+        catch (JsonException)
+        {
+            googleClientId = null;
+            googleConfigLoadFailed = true;
+            googleConfigLoadError = "Respons konfigurasi server tidak valid.";
+        }
+        UpdateGoogleButtons();
+    }
+    private async Task LoadGitHubConfigurationAsync()
+    {
+        githubConfigLoadFailed = false;
+        githubConfigLoadError = null;
+        try
+        {
+            using var client = new RemoteApiClient();
+            var config = await client.GetGitHubOAuthConfigAsync();
+            githubClientId = config.Enabled ? config.ClientId : null;
+        }
+        catch (RemoteApiException ex)
+        {
+            githubClientId = null;
+            githubConfigLoadFailed = true;
+            githubConfigLoadError = ex.Message;
+        }
+        catch (HttpRequestException ex)
+        {
+            githubClientId = null;
+            githubConfigLoadFailed = true;
+            githubConfigLoadError = ex.Message;
+        }
+        catch (TaskCanceledException)
+        {
+            githubClientId = null;
+            githubConfigLoadFailed = true;
+            githubConfigLoadError = "Permintaan ke server melewati batas waktu.";
+        }
+        catch (JsonException)
+        {
+            githubClientId = null;
+            githubConfigLoadFailed = true;
+            githubConfigLoadError = "Respons konfigurasi server tidak valid.";
         }
     }
-
     private async Task OpenAccountAsync(bool createAccount)
     {
         if (accountRequestInProgress)
         {
             return;
         }
-
         using var dialog = new AccountLoginDialog(createAccount);
         if (dialog.ShowDialog(this) != DialogResult.OK)
         {
             return;
         }
-
         accountRequestInProgress = true;
-        SetAccountActionsEnabled(false);
+        UpdateGoogleButtons();
         accountDetail.Text = "Menghubungkan ke server…";
         RemoteApiClient? newApi = null;
         try
@@ -1359,51 +2088,264 @@ internal sealed class HomeForm : Form
         catch (RemoteApiException ex)
         {
             SetAccountNotice($"Akun belum terhubung: {ex.Message}", error: true);
-            MessageBox.Show(this, ex.Message, "Akun Nexa Remote",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, ex.Message, "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (HttpRequestException ex)
         {
             SetAccountNotice("Server tidak tersedia.", error: true);
-            MessageBox.Show(this, $"Tidak dapat terhubung ke server.\n{ex.Message}",
-                "Akun Nexa Remote", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"Tidak dapat terhubung ke server.\n{ex.Message}", "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (TaskCanceledException ex)
         {
             SetAccountNotice("Waktu koneksi habis.", error: true);
-            MessageBox.Show(this, $"Permintaan ke server melewati batas waktu.\n{ex.Message}",
-                "Akun Nexa Remote", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, $"Permintaan ke server melewati batas waktu.\n{ex.Message}", "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (CryptographicException ex)
         {
             SetAccountNotice("Identitas perangkat tidak tersedia.", error: true);
-            MessageBox.Show(this, $"Tidak dapat membuka identitas perangkat.\n{ex.Message}",
-                "Akun Nexa Remote", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"Tidak dapat membuka identitas perangkat.\n{ex.Message}", "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (PlatformNotSupportedException ex)
         {
             SetAccountNotice("Windows diperlukan.", error: true);
-            MessageBox.Show(this, ex.Message, "Akun Nexa Remote",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, ex.Message, "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
             newApi?.Dispose();
             accountRequestInProgress = false;
-            SetAccountActionsEnabled(true);
+            UpdateGoogleButtons();
             UpdateDashboard();
         }
     }
-
-    private async Task SignInWithGoogleAsync()
+    private async Task OpenEmailCodeLoginAsync(bool returnToSupport = false)
     {
-        if (accountRequestInProgress || string.IsNullOrWhiteSpace(googleClientId))
+        if (accountRequestInProgress)
+        {
+            return;
+        }
+
+        using var dialog = new EmailCodeLoginDialog();
+        var dialogResult = dialog.ShowDialog(this);
+        if (dialogResult == DialogResult.Retry)
+        {
+            await OpenOtherLoginMethodsAsync(returnToSupport);
+            return;
+        }
+
+        if (dialogResult != DialogResult.OK)
+        {
+            return;
+        }
+
+        var newApi = dialog.AuthenticatedApi;
+        if (newApi is null)
         {
             return;
         }
 
         accountRequestInProgress = true;
-        SetAccountActionsEnabled(false);
+        UpdateGoogleButtons();
+        accountDetail.Text = "Menghubungkan ke server…";
+        try
+        {
+            await CompleteAccountLoginAsync(newApi, dialog.SignedInEmail, returnToSupport);
+            newApi = null;
+        }
+        catch (RemoteApiException ex)
+        {
+            SetAccountNotice($"Akun belum terhubung: {ex.Message}", error: true);
+            MessageBox.Show(this, ex.Message, "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (HttpRequestException ex)
+        {
+            SetAccountNotice("Server tidak tersedia.", error: true);
+            MessageBox.Show(this, $"Tidak dapat terhubung ke server.\n{ex.Message}", "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (TaskCanceledException ex)
+        {
+            SetAccountNotice("Waktu koneksi habis.", error: true);
+            MessageBox.Show(this, $"Permintaan ke server melewati batas waktu.\n{ex.Message}", "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (CryptographicException ex)
+        {
+            SetAccountNotice("Identitas perangkat tidak tersedia.", error: true);
+            MessageBox.Show(this, $"Tidak dapat membuka identitas perangkat.\n{ex.Message}", "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (PlatformNotSupportedException ex)
+        {
+            SetAccountNotice("Windows diperlukan.", error: true);
+            MessageBox.Show(this, ex.Message, "Akun NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            newApi?.Dispose();
+            accountRequestInProgress = false;
+            UpdateGoogleButtons();
+            UpdateDashboard();
+        }
+    }
+    private async Task OpenOtherLoginMethodsAsync(bool returnToSupport = false)
+    {
+        if (accountRequestInProgress)
+        {
+            return;
+        }
+
+        OtherLoginChoice choice;
+        bool shareAnonymousUsage;
+        using (var dialog = new OtherLoginMethodsDialog(
+            preferences.ShareAnonymousUsage))
+        {
+            var result = dialog.ShowDialog(this);
+            choice = dialog.Choice;
+            shareAnonymousUsage = dialog.ShareAnonymousUsage;
+        }
+
+        if (shareAnonymousUsage != preferences.ShareAnonymousUsage)
+        {
+            if (getStartedConsent is not null)
+            {
+                getStartedConsent.Checked = shareAnonymousUsage;
+            }
+            else
+            {
+                preferences.ShareAnonymousUsage = shareAnonymousUsage;
+                var error = SavePreferences(preferences);
+                if (error is not null)
+                {
+                    SetAccountNotice(error, error: true);
+                }
+            }
+        }
+
+        switch (choice)
+        {
+            case OtherLoginChoice.Google:
+                await SignInWithGoogleAsync(returnToSupport);
+                break;
+            case OtherLoginChoice.Email:
+                await OpenEmailCodeLoginAsync(returnToSupport);
+                break;
+            case OtherLoginChoice.GitHub:
+                await SignInWithGitHubAsync(returnToSupport);
+                break;
+        }
+    }
+    private async Task SignInWithGitHubAsync(bool returnToSupport = false)
+    {
+        if (accountRequestInProgress)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(githubClientId))
+        {
+            await LoadGitHubConfigurationAsync();
+        }
+        if (string.IsNullOrWhiteSpace(githubClientId))
+        {
+            var detail = githubConfigLoadFailed
+                ? (string.IsNullOrWhiteSpace(githubConfigLoadError)
+                    ? "Periksa koneksi internet lalu coba lagi."
+                    : githubConfigLoadError)
+                : "Buat GitHub OAuth App dengan callback URL http://127.0.0.1/ lalu atur " +
+                  "NEXA_REMOTE_GITHUB_CLIENT_ID dan NEXA_REMOTE_GITHUB_CLIENT_SECRET.";
+            MessageBox.Show(
+                this,
+                (githubConfigLoadFailed
+                    ? "Tidak dapat memuat konfigurasi login GitHub dari server.\n\n"
+                    : "Login GitHub belum dikonfigurasi pada server.\n\n") + detail,
+                "Login GitHub",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        accountRequestInProgress = true;
+        UpdateGoogleButtons();
+        accountDetail.Text = "Membuka GitHub di browser…";
+        RemoteApiClient? newApi = null;
+        try
+        {
+            newApi = new RemoteApiClient();
+            var email = await GitHubOAuthClient.SignInAsync(githubClientId, newApi);
+            await CompleteAccountLoginAsync(newApi, email, returnToSupport);
+            newApi = null;
+        }
+        catch (RemoteApiException ex)
+        {
+            SetAccountNotice($"Login GitHub gagal: {ex.Message}", error: true);
+            MessageBox.Show(this, ex.Message, "Login GitHub", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (HttpRequestException ex)
+        {
+            SetAccountNotice("Server GitHub tidak tersedia.", error: true);
+            MessageBox.Show(this, ex.Message, "Login GitHub", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (TaskCanceledException ex)
+        {
+            SetAccountNotice("Login GitHub melewati batas waktu.", error: true);
+            MessageBox.Show(this, ex.Message, "Login GitHub", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (TimeoutException ex)
+        {
+            SetAccountNotice("Login GitHub melewati batas waktu.", error: true);
+            MessageBox.Show(this, ex.Message, "Login GitHub", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (InvalidOperationException ex)
+        {
+            SetAccountNotice("Login GitHub dibatalkan.", error: true);
+            MessageBox.Show(this, ex.Message, "Login GitHub", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (CryptographicException ex)
+        {
+            SetAccountNotice("Identitas perangkat tidak tersedia.", error: true);
+            MessageBox.Show(this, ex.Message, "Login GitHub", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (PlatformNotSupportedException ex)
+        {
+            SetAccountNotice("Windows diperlukan.", error: true);
+            MessageBox.Show(this, ex.Message, "Login GitHub", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            newApi?.Dispose();
+            accountRequestInProgress = false;
+            UpdateGoogleButtons();
+            UpdateDashboard();
+        }
+    }
+    private async Task SignInWithGoogleAsync(bool returnToSupport = false)
+    {
+        if (accountRequestInProgress)
+        {
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(googleClientId))
+        {
+            await LoadGoogleConfigurationAsync();
+        }
+        if (string.IsNullOrWhiteSpace(googleClientId))
+        {
+            var detail = googleConfigLoadFailed
+                ? (string.IsNullOrWhiteSpace(googleConfigLoadError)
+                    ? "Periksa koneksi internet lalu coba lagi."
+                    : googleConfigLoadError)
+                : "Atur NEXA_REMOTE_GOOGLE_CLIENT_ID dan NEXA_REMOTE_GOOGLE_CLIENT_SECRET, " +
+                  "lalu daftarkan callback http://127.0.0.1/ pada Google Cloud Console.";
+            MessageBox.Show(
+                this,
+                (googleConfigLoadFailed
+                    ? "Tidak dapat memuat konfigurasi login Google dari server.\n\n"
+                    : "Login Google belum dikonfigurasi pada server.\n\n") + detail,
+                "Login Google",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+        accountRequestInProgress = true;
+        UpdateGoogleButtons();
         accountDetail.Text = "Membuka Google di browser…";
         RemoteApiClient? newApi = null;
         try
@@ -1411,127 +2353,105 @@ internal sealed class HomeForm : Form
             newApi = new RemoteApiClient();
             var idToken = await GoogleOAuthClient.SignInAsync(googleClientId, newApi);
             var email = await newApi.LoginWithGoogleAsync(idToken);
-            await CompleteAccountLoginAsync(newApi, email);
+            await CompleteAccountLoginAsync(newApi, email, returnToSupport);
             newApi = null;
         }
         catch (RemoteApiException ex)
         {
             SetAccountNotice($"Login Google gagal: {ex.Message}", error: true);
-            MessageBox.Show(this, ex.Message, "Login Google",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, ex.Message, "Login Google", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (HttpRequestException ex)
         {
             SetAccountNotice("Server Google tidak tersedia.", error: true);
-            MessageBox.Show(this, ex.Message, "Login Google",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, ex.Message, "Login Google", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (TaskCanceledException ex)
         {
             SetAccountNotice("Login Google melewati batas waktu.", error: true);
-            MessageBox.Show(this, ex.Message, "Login Google",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, ex.Message, "Login Google", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (TimeoutException ex)
         {
             SetAccountNotice("Login Google melewati batas waktu.", error: true);
-            MessageBox.Show(this, ex.Message, "Login Google",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, ex.Message, "Login Google", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (InvalidOperationException ex)
         {
             SetAccountNotice("Login Google dibatalkan.", error: true);
-            MessageBox.Show(this, ex.Message, "Login Google",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, ex.Message, "Login Google", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (CryptographicException ex)
         {
             SetAccountNotice("Identitas perangkat tidak tersedia.", error: true);
-            MessageBox.Show(this, ex.Message, "Login Google",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, ex.Message, "Login Google", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (PlatformNotSupportedException ex)
         {
             SetAccountNotice("Windows diperlukan.", error: true);
-            MessageBox.Show(this, ex.Message, "Login Google",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, ex.Message, "Login Google", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
             newApi?.Dispose();
             accountRequestInProgress = false;
-            SetAccountActionsEnabled(true);
             UpdateGoogleButtons();
             UpdateDashboard();
         }
     }
-
     private async Task CompleteAccountLoginAsync(
         RemoteApiClient newApi,
         string email,
-        bool navigateToDevices = true)
+        bool returnToSupport = false)
     {
-        var hostIdentity = DeviceIdentity.LoadOrCreate(DeviceKeyRole.Host);
-        var controllerIdentity = DeviceIdentity.LoadOrCreate(DeviceKeyRole.Controller);
-        var hostDevice = await newApi.RegisterDeviceAsync(
-            $"{Environment.MachineName} (Host)",
-            DeviceKeyRole.Host,
-            hostIdentity);
-        await newApi.RegisterDeviceAsync(
-            $"{Environment.MachineName} (Controller)",
-            DeviceKeyRole.Controller,
-            controllerIdentity);
-
-        var devices = await newApi.GetDevicesAsync();
+        var identity = DeviceIdentity.LoadOrCreate(DeviceKeyRole.Host);
+        var device = await newApi.RegisterDeviceAsync(Environment.MachineName, DeviceKeyRole.Host, identity);
+        var devices = await newApi.GetDevicesAsync(identity);
         var previousApi = accountApi;
         accountApi = newApi;
         accountEmail = email;
-        accountHostIdentity = hostIdentity;
-        accountControllerIdentity = controllerIdentity;
-        accountHostDevice = hostDevice;
+        accountIdentity = identity;
+        accountDevice = device;
         accountSessionRefreshRetryAfter = default;
         previousApi?.Dispose();
         ResetTrustedView();
         DisplayDevices(devices);
         RebuildAccountActions();
         accountSessionTimer.Start();
-        if (navigateToDevices)
+        if (returnToSupport)
         {
-            NavigateTo(AppPage.Devices);
+            NavigateTo(AppPage.Support);
+            if (supportView is not null)
+            {
+                await supportView.ResumeAfterSignInAsync();
+            }
         }
         else
         {
             NavigateTo(AppPage.Dashboard);
         }
-
-        SetAccountNotice($"{devices.Count} perangkat dimuat. Sesi Host tetap berjalan saat jendela ditutup.");
+        SetAccountNotice($"{accountDevices.Count + favoritesById.Count} device{(accountDevices.Count + favoritesById.Count == 1 ? string.Empty : "s")} loaded. Remote sessions keep running when the window is closed.");
         SaveAccountSession();
     }
-
     private void SaveAccountSession()
     {
-        if (accountApi?.RefreshToken is not { Length: > 0 } refreshToken ||
-            string.IsNullOrWhiteSpace(accountEmail))
+        if (accountApi?.RefreshToken is not
+            {
+                Length: > 0
+            }
+        refreshToken || string.IsNullOrWhiteSpace(accountEmail))
         {
             return;
         }
-
         try
         {
             AccountSessionStore.Save(accountEmail, refreshToken);
         }
-        catch (Exception ex) when (
-            ex is IOException or
-            UnauthorizedAccessException or
-            CryptographicException or
-            NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or NotSupportedException)
         {
-            SetAccountNotice(
-                $"Login berhasil, tetapi sesi tidak dapat disimpan: {ex.Message}",
-                error: true);
+            SetAccountNotice($"Login berhasil, tetapi sesi tidak dapat disimpan: {ex.Message}", error: true);
         }
     }
-
     private async Task RestoreAccountSessionAsync()
     {
         var stored = AccountSessionStore.Load();
@@ -1539,14 +2459,17 @@ internal sealed class HomeForm : Form
         {
             return;
         }
-
         accountDetail.Text = $"Memulihkan sesi {stored.Email}…";
         RemoteApiClient? restoredApi = null;
         try
         {
             restoredApi = new RemoteApiClient();
             await restoredApi.RefreshSessionAsync(stored.RefreshToken);
-            if (restoredApi.RefreshToken is { Length: > 0 } rotatedToken)
+            if (restoredApi.RefreshToken is
+                {
+                    Length: > 0
+                }
+            rotatedToken)
             {
                 try
                 {
@@ -1556,8 +2479,7 @@ internal sealed class HomeForm : Form
                 {
                 }
             }
-
-            await CompleteAccountLoginAsync(restoredApi, stored.Email, navigateToDevices: false);
+            await CompleteAccountLoginAsync(restoredApi, stored.Email);
             restoredApi = null;
             SetAccountNotice($"Sesi {stored.Email} dipulihkan.");
         }
@@ -1572,15 +2494,11 @@ internal sealed class HomeForm : Form
         }
         catch (HttpRequestException)
         {
-            SetAccountNotice(
-                "Tidak dapat memulihkan sesi karena server tidak tersedia. Sesi tersimpan dipertahankan.",
-                error: true);
+            SetAccountNotice("Tidak dapat memulihkan sesi karena server tidak tersedia. Sesi tersimpan dipertahankan.", error: true);
         }
         catch (TaskCanceledException)
         {
-            SetAccountNotice(
-                "Pemulihan sesi melewati batas waktu. Sesi tersimpan dipertahankan.",
-                error: true);
+            SetAccountNotice("Pemulihan sesi melewati batas waktu. Sesi tersimpan dipertahankan.", error: true);
         }
         catch (Exception ex) when (ex is CryptographicException or NotSupportedException)
         {
@@ -1592,18 +2510,16 @@ internal sealed class HomeForm : Form
             UpdateDashboard();
         }
     }
-
     private async Task EnsureAccountSessionFreshAsync()
     {
-        if (accountApi is null ||
-            accountSessionRefreshRunning ||
-            accountApi.AccessTokenExpiresAt - DateTimeOffset.UtcNow > TimeSpan.FromMinutes(5) ||
-            DateTimeOffset.UtcNow < accountSessionRefreshRetryAfter ||
-            accountApi.RefreshToken is not { Length: > 0 } refreshToken)
+        if (accountApi is null || accountSessionRefreshRunning || accountApi.AccessTokenExpiresAt - DateTimeOffset.UtcNow > TimeSpan.FromMinutes(5) || DateTimeOffset.UtcNow < accountSessionRefreshRetryAfter || accountApi.RefreshToken is not
+            {
+                Length: > 0
+            }
+        refreshToken)
         {
             return;
         }
-
         accountSessionRefreshRunning = true;
         try
         {
@@ -1620,16 +2536,12 @@ internal sealed class HomeForm : Form
         catch (HttpRequestException)
         {
             accountSessionRefreshRetryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
-            SetAccountNotice(
-                "Sesi login tidak dapat diperbarui karena server tidak tersedia. Mencoba lagi…",
-                error: true);
+            SetAccountNotice("Sesi login tidak dapat diperbarui karena server tidak tersedia. Mencoba lagi…", error: true);
         }
         catch (TaskCanceledException)
         {
             accountSessionRefreshRetryAfter = DateTimeOffset.UtcNow.AddSeconds(30);
-            SetAccountNotice(
-                "Pembaruan sesi login melewati batas waktu. Mencoba lagi…",
-                error: true);
+            SetAccountNotice("Pembaruan sesi login melewati batas waktu. Mencoba lagi…", error: true);
         }
         catch (RemoteApiException ex)
         {
@@ -1641,143 +2553,432 @@ internal sealed class HomeForm : Form
             accountSessionRefreshRunning = false;
         }
     }
-
     private async Task HandleExpiredAccountSessionAsync()
     {
-        if (requestedAccountSessionId is not null ||
-            activeControllerSessionId is not null ||
-            accountShareCancellations.Count > 0)
+        if (requestedAccountSessionId is not null || activeControllerSessionId is not null ||
+            activeTransferSessionId is not null || accountTransferForm is { IsDisposed: false } ||
+            activeTransferCancellation is not null || accountShareCancellations.Count > 0)
         {
-            SetAccountNotice(
-                "Sesi login berakhir. Akhiri sesi remote yang aktif lalu masuk lagi.",
-                error: true);
+            SetAccountNotice("Sesi login berakhir. Akhiri sesi remote yang aktif lalu masuk lagi.", error: true);
             return;
         }
-
         await ChangeAccountAsync();
         SetAccountNotice("Sesi login berakhir. Silakan masuk lagi.", error: true);
     }
-
     private Task ChangeAccountAsync()
     {
-        if (requestedAccountSessionId is not null ||
-            activeControllerSessionId is not null ||
-            accountShareCancellations.Count > 0)
+        if (requestedAccountSessionId is not null || activeControllerSessionId is not null ||
+            activeTransferSessionId is not null || accountTransferForm is { IsDisposed: false } ||
+            activeTransferCancellation is not null || accountShareCancellations.Count > 0)
         {
-            MessageBox.Show(this,
-                "Akhiri sesi remote yang sedang berlangsung sebelum keluar atau mengganti akun.",
-                "Sesi masih aktif",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            MessageBox.Show(this, "Akhiri sesi remote yang sedang berlangsung sebelum keluar atau mengganti akun.", "Sesi masih aktif", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return Task.CompletedTask;
         }
-
         accountSessionTimer.Stop();
         AccountSessionStore.Clear();
         accountSessionRefreshRetryAfter = default;
+        supportView?.CancelPendingAction();
+        supportView?.UpdateAccount(null, null, null);
         accountApi?.Dispose();
         accountApi = null;
         accountEmail = null;
-        accountHostIdentity = null;
-        accountControllerIdentity = null;
-        accountHostDevice = null;
+        accountIdentity = null;
+        accountDevice = null;
+        selectedDevice = null;
         ResetTrustedView();
         DisplayDevices([]);
         RebuildAccountActions();
-        NavigateTo(AppPage.Dashboard);
-        SetAccountNotice("Anda telah keluar. Remote Support tanpa akun tetap tersedia.");
+        NavigateTo(AppPage.GetStarted);
         return Task.CompletedTask;
     }
-
     private async Task RefreshDevicesAsync()
     {
         if (accountApi is null)
         {
-            MessageBox.Show(this, "Masuk ke akun terlebih dahulu untuk melihat perangkat.",
-                "Perangkat Saya", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Masuk ke akun terlebih dahulu untuk melihat perangkat.", "Perangkat Saya", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-
         devicesSummary.Text = "Memuat perangkat…";
+        devicesSummary.Visible = true;
         try
         {
-            DisplayDevices(await accountApi.GetDevicesAsync());
+            var devices = accountIdentity is null
+                ? await accountApi.GetDevicesAsync()
+                : await accountApi.GetDevicesAsync(accountIdentity);
+            DisplayDevices(devices);
         }
         catch (RemoteApiException ex)
         {
             devicesSummary.Text = $"Tidak dapat memuat perangkat: {ex.Message}";
+            devicesSummary.Visible = true;
         }
         catch (HttpRequestException ex)
         {
             devicesSummary.Text = $"Server tidak tersedia: {ex.Message}";
+            devicesSummary.Visible = true;
         }
         catch (TaskCanceledException ex)
         {
             devicesSummary.Text = $"Waktu permintaan habis: {ex.Message}";
+            devicesSummary.Visible = true;
         }
     }
-
     private void DisplayDevices(IReadOnlyList<RemoteApiClient.DeviceResponse> devices)
     {
+        var visibleDevices = devices
+            .Where(device => !IsLegacyControllerDevice(device) && !IsCurrentDevice(device))
+            .OrderBy(device => DisplayDeviceName(device.Name), StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var knownSupportIds = visibleDevices.Select(device => device.SupportId).ToHashSet();
+        var favoriteDevices = preferences.FavoriteDevices
+            .Where(favorite => favorite.NormalizedDeviceId.Length == 9)
+            .Where(favorite => !knownSupportIds.Contains(FavoriteSupportId(favorite)))
+            .GroupBy(favorite => favorite.NormalizedDeviceId, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .OrderBy(favorite => favorite.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .Select(favorite => new KeyValuePair<FavoriteDevice, RemoteApiClient.DeviceResponse>(
+                favorite,
+                new RemoteApiClient.DeviceResponse(
+                    FavoriteDeviceRowId(favorite),
+                    favorite.DisplayName,
+                    string.Empty,
+                    FavoriteSupportId(favorite),
+                    DateTimeOffset.MinValue)))
+            .ToArray();
+
         accountDevices.Clear();
-        accountDevices.AddRange(devices);
+        accountDevices.AddRange(visibleDevices);
+        supportView?.UpdateAccountDevices(accountDevices);
+        favoritesById.Clear();
         deviceRowsById.Clear();
         deviceList.SuspendLayout();
         deviceList.Controls.Clear();
-        var width = Math.Max(320, deviceList.ClientSize.Width - 18);
-        foreach (var device in devices.OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase))
+        ResizeDeviceSections();
+        var width = DeviceListWidth();
+        if (visibleDevices.Length > 0)
         {
-            var row = new DeviceRow(device, RoleFor(device))
+            var section = new DeviceSection("PC", visibleDevices.Length)
             {
-                Margin = new Padding(4, 4, 4, 0),
                 Width = width,
             };
-            row.Click += (_, _) => SelectDevice(device);
-            row.DoubleClick += async (_, _) =>
+            deviceList.Controls.Add(section);
+            foreach (var device in visibleDevices)
             {
-                if (IsRemoteHostDevice(device))
+                var row = new DeviceRow(
+                    device,
+                    DisplayDeviceName(device.Name),
+                    isCurrent: false,
+                    IsDeviceOnline(device))
                 {
-                    await RequestAccountSessionAsync(device);
-                }
-            };
-            deviceRowsById[device.Id] = row;
-            deviceList.Controls.Add(row);
+                    Width = width,
+                };
+                row.RowClicked += (_, _) =>
+                {
+                    SelectAccountDeviceForDesktop(FindAccountDevice(device.Id) ?? device);
+                };
+                row.InfoClicked += (_, _) =>
+                {
+                    var current = FindAccountDevice(device.Id) ?? device;
+                    SelectDevice(current);
+                    ShowDeviceInfoMenu(current);
+                };
+                deviceRowsById[device.Id] = row;
+                section.AddDevice(row);
+            }
         }
-
+        if (favoriteDevices.Length > 0)
+        {
+            var section = new DeviceSection("Favorite devices", favoriteDevices.Length)
+            {
+                Width = width,
+            };
+            deviceList.Controls.Add(section);
+            foreach (var entry in favoriteDevices)
+            {
+                var favorite = entry.Key;
+                var device = entry.Value;
+                favoritesById[device.Id] = favorite;
+                var row = new DeviceRow(
+                    device,
+                    favorite.DisplayName,
+                    isCurrent: false,
+                    online: false)
+                {
+                    Width = width,
+                };
+                row.RowClicked += (_, _) =>
+                {
+                    SelectDevice(device);
+                    NavigateTo(AppPage.Dashboard);
+                };
+                row.InfoClicked += (_, _) =>
+                {
+                    SelectDevice(device);
+                    ShowFavoriteDeviceInfoMenu(favorite);
+                };
+                deviceRowsById[device.Id] = row;
+                section.AddDevice(row);
+            }
+        }
         deviceList.ResumeLayout();
+        RefreshSidebarDevices();
         devicesEmptyState.Text = accountApi is null
-            ? "Belum masuk.\nMasuk ke akun untuk melihat Host dan Controller yang terdaftar."
-            : "Belum ada perangkat terdaftar di akun ini.\nMasuk dengan akun yang sama di komputer lain untuk mendaftarkan perangkat.";
-        devicesEmptyState.Visible = devices.Count == 0;
-
+            ? "Not signed in.\nSign in to see the devices on your account."
+            : "No other devices yet.\nInstall NexaDesk on another PC and sign in with the same account, or save a Favorite Device.";
+        devicesEmptyState.Visible = visibleDevices.Length == 0 && favoriteDevices.Length == 0;
+        var allRows = visibleDevices
+            .Concat(favoriteDevices.Select(entry => entry.Value))
+            .ToArray();
         var keep = selectedDevice is not null
-            ? devices.FirstOrDefault(device => device.Id == selectedDevice.Id)
+            ? allRows.FirstOrDefault(device => device.Id == selectedDevice.Id)
             : null;
         if (keep is not null)
         {
             SelectDevice(keep);
         }
-        else if (devices.Count > 0)
+        else if (allRows.Length > 0)
         {
-            SelectDevice(devices[0]);
+            SelectDevice(allRows[0]);
         }
         else
         {
             selectedDevice = null;
-            selectedDeviceName.Text = "Belum ada perangkat";
-            selectedDeviceMeta.Text = accountApi is null
-                ? "Masuk untuk mengelola perangkat."
-                : "Daftar perangkat masih kosong.";
-            devicePreviewStatus.Text = accountApi is null
-                ? "Masuk ke akun agar perangkat lain dapat ditemukan."
-                : "Daftarkan akun yang sama di komputer lain untuk memulai sesi tampilan.";
-            viewModeButton.Enabled = false;
-            requestFullAccess.Enabled = false;
-            requestFullAccess.Checked = false;
+            SetDeviceActionStatus(accountApi is null
+                ? "Sign in so other devices can be discovered."
+                : "Install NexaDesk on another PC with the same account, or save a Favorite Device.");
         }
-
         UpdateDevicesSummary();
         UpdateDashboard();
+        nextDevicePresenceRefresh = DateTimeOffset.UtcNow + DevicePresenceRefreshInterval;
+    }
+    private RemoteApiClient.DeviceResponse? FindAccountDevice(Guid id)
+    {
+        foreach (var device in accountDevices)
+        {
+            if (device.Id == id)
+            {
+                return device;
+            }
+        }
+
+        return null;
+    }
+    private static long FavoriteSupportId(FavoriteDevice favorite) =>
+        long.TryParse(favorite.NormalizedDeviceId, out var supportId) ? supportId : 0;
+    private static Guid FavoriteDeviceRowId(FavoriteDevice favorite)
+    {
+        var hash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"nexadesk-favorite:{favorite.NormalizedDeviceId}"));
+        return new Guid(hash.AsSpan(0, 16));
+    }
+    private void RefreshSidebarDevices()
+    {
+        foreach (var existing in sidebarDeviceRows)
+        {
+            navFlow.Controls.Remove(existing);
+            existing.Dispose();
+        }
+
+        sidebarDeviceRows.Clear();
+        sidebarDeviceRowsById.Clear();
+        var devicesIndex = navFlow.Controls.GetChildIndex(devicesNav);
+        var insertIndex = devicesIndex >= 0 ? devicesIndex : navFlow.Controls.Count;
+        var ordered = accountDevices
+            .OrderBy(device => DisplayDeviceName(device.Name), StringComparer.OrdinalIgnoreCase)
+            .Take(8);
+        foreach (var device in ordered)
+        {
+            var online = IsDeviceOnline(device);
+            var row = new LightNavButton("\uE7F4", DisplayDeviceName(device.Name))
+            {
+                Margin = Padding.Empty,
+                Selected = selectedDevice?.Id == device.Id,
+                ShowSelectedAccent = true,
+                ShowStatusDot = true,
+                IconBackgroundColor = Color.FromArgb(156, 163, 175),
+                StatusColor = online ? AppTheme.HomeAccent : Color.FromArgb(156, 163, 175),
+                Width = Math.Max(120, navFlow.ClientSize.Width),
+            };
+            row.Click += (_, _) =>
+            {
+                SelectAccountDeviceForDesktop(
+                    FindAccountDevice(device.Id) ?? device,
+                    navigateToDashboard: true);
+            };
+            navFlow.Controls.Add(row);
+            navFlow.Controls.SetChildIndex(row, insertIndex++);
+            sidebarDeviceRows.Add(row);
+            sidebarDeviceRowsById[device.Id] = row;
+        }
+
+        ApplyRemoteAccessVisibility();
+    }
+    private static string InitialsFor(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return "NR";
+        }
+        var name = email.Split('@')[0].Replace('.', ' ').Replace('_', ' ').Trim();
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+        {
+            return "NR";
+        }
+        var initials = parts.Length == 1 ? parts[0][..Math.Min(2, parts[0].Length)] : string.Concat(parts[0][0], parts[^1][0]);
+        return initials.ToUpperInvariant();
+    }
+    private void ShowDeviceInfoMenu(RemoteApiClient.DeviceResponse device)
+    {
+        var menu = new ContextMenuStrip
+        {
+            BackColor = Color.White,
+            Font = AppTheme.Font(9f),
+            Padding = new Padding(0, 4, 0, 4),
+            ShowCheckMargin = false,
+            ShowImageMargin = false,
+        };
+        var header = new ToolStripMenuItem(DisplayDeviceName(device.Name))
+        {
+            Font = AppFonts.CreateSemibold(9.2f),
+            ForeColor = AppTheme.HomeText,
+        };
+        menu.Items.Add(header);
+        var meta = new ToolStripMenuItem(
+            IsCurrentDevice(device)
+                ? "This device"
+                : IsDeviceOnline(device)
+                    ? "Online"
+                    : $"Offline · last active {device.LastSeenAt.ToLocalTime():g}")
+        {
+            Font = AppTheme.Font(8.2f),
+            ForeColor = AppTheme.HomeMuted,
+        };
+        menu.Items.Add(meta);
+        menu.Items.Add(new ToolStripSeparator());
+
+        var isCurrent = IsCurrentDevice(device);
+        var isRemote = accountApi is not null && IsRemoteDevice(device);
+        var viewMode = new ToolStripMenuItem("View mode")
+        {
+            Enabled = accountApi is not null && accountIdentity is not null && (isRemote || isCurrent),
+        };
+        viewMode.Click += async (_, _) => await RequestAccountSessionAsync(
+            device,
+            viewOnly: true,
+            selfSession: isCurrent);
+        menu.Items.Add(viewMode);
+
+        var fullAccess = new ToolStripMenuItem("Connect with full control")
+        {
+            Enabled = isRemote,
+        };
+        fullAccess.Click += async (_, _) => await RequestAccountSessionAsync(device);
+        menu.Items.Add(fullAccess);
+
+        var remoteSupport = new ToolStripMenuItem("Remote Support");
+        remoteSupport.Click += (_, _) => NavigateTo(AppPage.Support);
+        menu.Items.Add(remoteSupport);
+
+        menu.Items.Add(new ToolStripSeparator());
+        var copyId = new ToolStripMenuItem("Copy device ID");
+        copyId.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(device.SupportId.ToString(CultureInfo.InvariantCulture));
+                SetAccountNotice("Device ID copied.");
+            }
+            catch (ExternalException)
+            {
+                SetAccountNotice("The clipboard is busy. Try again.", error: true);
+            }
+        };
+        menu.Items.Add(copyId);
+
+        menu.Closed += (_, _) =>
+        {
+            if (IsDisposed || menu.IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                BeginInvoke(new Action(menu.Dispose));
+            }
+            catch (InvalidOperationException)
+            {
+                menu.Dispose();
+            }
+        };
+        menu.Show(Cursor.Position);
+    }
+    private void ShowFavoriteDeviceInfoMenu(FavoriteDevice favorite)
+    {
+        var menu = new ContextMenuStrip
+        {
+            BackColor = Color.White,
+            Font = AppTheme.Font(9f),
+            Padding = new Padding(0, 4, 0, 4),
+            ShowCheckMargin = false,
+            ShowImageMargin = false,
+        };
+        menu.Items.Add(new ToolStripMenuItem(favorite.DisplayName)
+        {
+            Font = AppFonts.CreateSemibold(9.2f),
+            ForeColor = AppTheme.HomeText,
+        });
+        menu.Items.Add(new ToolStripMenuItem($"Saved device · ID {favorite.FormattedDeviceId}")
+        {
+            Font = AppTheme.Font(8.2f),
+            ForeColor = AppTheme.HomeMuted,
+        });
+        menu.Items.Add(new ToolStripSeparator());
+
+        var connect = new ToolStripMenuItem("Connect with saved code")
+        {
+            Enabled = accountApi is not null,
+        };
+        connect.Click += (_, _) => ConnectFavoriteDevice(favorite);
+        menu.Items.Add(connect);
+
+        var copyId = new ToolStripMenuItem("Copy device ID");
+        copyId.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(favorite.DeviceId);
+                SetAccountNotice("Device ID copied.");
+            }
+            catch (ExternalException)
+            {
+                SetAccountNotice("The clipboard is busy. Try again.", error: true);
+            }
+        };
+        menu.Items.Add(copyId);
+
+        var openFavorites = new ToolStripMenuItem("Open Favorite Device");
+        openFavorites.Click += (_, _) => NavigateTo(AppPage.Trusted);
+        menu.Items.Add(openFavorites);
+
+        menu.Closed += (_, _) =>
+        {
+            if (IsDisposed || menu.IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                BeginInvoke(new Action(menu.Dispose));
+            }
+            catch (InvalidOperationException)
+            {
+                menu.Dispose();
+            }
+        };
+        menu.Show(Cursor.Position);
     }
 
     private void SelectDevice(RemoteApiClient.DeviceResponse device)
@@ -1787,110 +2988,150 @@ internal sealed class HomeForm : Form
         {
             row.Selected = row.Device.Id == device.Id;
         }
-
-        selectedDeviceName.Text = device.Name;
-        selectedDeviceMeta.Text =
-            $"{RoleFor(device)} · terakhir aktif {device.LastSeenAt.ToLocalTime():g}";
-        var canView = IsRemoteHostDevice(device);
-        viewModeButton.Enabled = canView && accountApi is not null;
-        requestFullAccess.Enabled = canView && accountApi is not null;
-        if (!requestFullAccess.Enabled)
+        foreach (var row in sidebarDeviceRowsById)
         {
-            requestFullAccess.Checked = false;
+            row.Value.Selected = row.Key == device.Id;
         }
-        devicePreviewStatus.Text = accountApi is null
-            ? "Masuk ke akun untuk memulai sesi tampilan."
-            : device.Id == accountHostDevice?.Id
-                ? "Ini Host pada perangkat ini. Pilih Host dari komputer lain untuk memulai sesi."
-                : !IsHostDevice(device)
-                    ? "Perangkat ini berperan sebagai Controller. Pilih perangkat Host untuk memulai sesi tampilan."
-                    : "Siap meminta sesi. Host harus menyetujui permintaan sebelum layar ditampilkan.";
+        accountAvatar.Initials = InitialsFor(accountEmail);
+        var isCurrent = IsCurrentDevice(device);
+        var isFavorite = favoritesById.ContainsKey(device.Id);
+        SetDeviceActionStatus(accountApi is null
+            ? "Sign in to use this device."
+            : isFavorite
+                ? "Desktop ready. Saved device ready for an explicit connection."
+                : isCurrent
+                    ? "Desktop ready. This PC is selected."
+                    : $"Desktop ready: {DisplayDeviceName(device.Name)}. Choose View mode or full control when ready.");
         UpdateDashboard();
     }
-
-    private static string RoleFor(RemoteApiClient.DeviceResponse device) =>
-        device.Name.EndsWith(" (Host)", StringComparison.OrdinalIgnoreCase)
-            ? "Host"
-            : device.Name.EndsWith(" (Controller)", StringComparison.OrdinalIgnoreCase)
-                ? "Controller"
-                : "Perangkat";
-
-    private static bool IsHostDevice(RemoteApiClient.DeviceResponse device) =>
-        device.Name.EndsWith(" (Host)", StringComparison.OrdinalIgnoreCase);
-
-    private bool IsRemoteHostDevice(RemoteApiClient.DeviceResponse device) =>
-        IsHostDevice(device) && device.Id != accountHostDevice?.Id;
-
-    private async Task RequestAccountSessionAsync(RemoteApiClient.DeviceResponse device)
+    internal static string DisplayDeviceName(string name)
     {
-        if (accountApi is null || accountControllerIdentity is null)
+        var trimmed = name.Trim();
+        foreach (var suffix in new[] { " (Host)", " (Controller)" })
         {
-            MessageBox.Show(this, "Masuk ke akun terlebih dahulu untuk memulai sesi perangkat.",
-                "Mode Tampilan", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed[..^suffix.Length].TrimEnd();
+            }
+        }
+        return trimmed;
+    }
+    private static bool IsLegacyControllerDevice(RemoteApiClient.DeviceResponse device) =>
+        device.Name.EndsWith(" (Controller)", StringComparison.OrdinalIgnoreCase);
+    private bool IsCurrentDevice(RemoteApiClient.DeviceResponse device) =>
+        accountIdentity is not null &&
+        string.Equals(
+            device.Fingerprint.Replace(":", "", StringComparison.Ordinal),
+            accountIdentity.Fingerprint.Replace(":", "", StringComparison.Ordinal),
+            StringComparison.OrdinalIgnoreCase);
+    private bool IsRemoteDevice(RemoteApiClient.DeviceResponse device) =>
+        !IsCurrentDevice(device) && !IsLegacyControllerDevice(device);
+    private static bool IsDeviceOnline(RemoteApiClient.DeviceResponse device) =>
+        DateTimeOffset.UtcNow - device.LastSeenAt < DeviceOnlineWindow;
+    private async Task RequestAccountSessionAsync(
+        RemoteApiClient.DeviceResponse device,
+        bool viewOnly = false,
+        bool selfSession = false)
+    {
+        var wantsFullAccess = !selfSession && !viewOnly;
+        if (accountApi is null || accountIdentity is null)
+        {
+            MessageBox.Show(this, "Sign in to start a device session.", "View mode", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-
-        if (!IsHostDevice(device) || device.Id == accountHostDevice?.Id)
+        if (!selfSession && !IsRemoteDevice(device))
         {
-            MessageBox.Show(this, "Pilih perangkat Host lain yang terdaftar pada akun ini.",
-                "Mode Tampilan", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Select another PC registered on this account.", "View mode", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-
         if (requestedAccountSessionId is not null || activeControllerSessionId is not null)
         {
-            MessageBox.Show(this, "Akhiri sesi tampilan yang sedang aktif sebelum memulai sesi lain.",
-                "Mode Tampilan", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "End the active view session before starting another one.", "View mode", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (activeTransferSessionId is not null || activeTransferCancellation is not null ||
+            accountTransferForm is { IsDisposed: false })
+        {
+            MessageBox.Show(this, "End the active File Transfer session before starting view mode.", "View mode", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
-        var wantsFullAccess = requestFullAccess.Checked;
-        devicePreviewStatus.Text = wantsFullAccess
-            ? "Mengirim permintaan akses penuh. Host harus menyetujui izin koneksi."
-            : "Mengirim permintaan. Host harus menyetujui izin koneksi.";
-        viewModeButton.Enabled = false;
-        requestFullAccess.Enabled = false;
+        if (selfSession)
+        {
+            SetAccountNotice(viewOnly
+                ? "Starting local view mode..."
+                : "Starting the local desktop...");
+            ReportAccountActionStatus(viewOnly
+                ? "Opening this PC in view mode..."
+                : "Opening this PC in desktop view...");
+        }
+        else
+        {
+            ReportAccountActionStatus(wantsFullAccess
+                ? "Starting a session with full control..."
+                : "Starting a view-only session...");
+        }
+
         try
         {
             var session = await accountApi.RequestSessionAsync(
                 device.Id,
-                accountControllerIdentity,
-                wantsFullAccess);
+                accountIdentity,
+                wantsFullAccess && !selfSession,
+                selfSession: selfSession);
+
+            if (selfSession && session.Status == "Approved")
+            {
+                selfSessionModes[session.Id] = viewOnly;
+                StartAccountHostShare(
+                    session.Id,
+                    "This PC",
+                    grantFullAccess: false,
+                    selfSession: true);
+                requestedAccountSessionId = session.Id;
+                ReportAccountActionStatus(viewOnly
+                    ? "Local view mode started. Opening the preview..."
+                    : "Local desktop started. Opening the preview...");
+                await PollControllerAccountSessionAsync();
+                return;
+            }
+
             requestedAccountSessionId = session.Id;
-            devicePreviewStatus.Text = session.Status == "Approved"
-                ? "Perangkat ini dipercaya. Menghubungkan ke sesi tampilan…"
-                : wantsFullAccess
-                    ? "Menunggu persetujuan Host untuk akses penuh…"
-                    : "Permintaan dikirim. Menunggu persetujuan di perangkat Host…";
+            ReportAccountActionStatus(session.Status == "Approved"
+                ? wantsFullAccess
+                    ? "Session approved with full control. Connecting..."
+                    : "View-only session approved. Connecting..."
+                : "Waiting for the Host to approve the session...");
+            if (session.Status == "Approved")
+            {
+                // Same-account sessions are approved immediately, so open the
+                // screen without waiting for the next one-second timer tick.
+                await PollControllerAccountSessionAsync();
+            }
         }
         catch (RemoteApiException ex)
         {
-            devicePreviewStatus.Text = $"Permintaan sesi gagal: {ex.Message}";
+            ReportAccountActionStatus($"Could not request the session: {ex.Message}", error: true);
         }
         catch (HttpRequestException ex)
         {
-            devicePreviewStatus.Text = $"Server tidak tersedia: {ex.Message}";
+            ReportAccountActionStatus($"The server is unavailable: {ex.Message}", error: true);
         }
         catch (TaskCanceledException ex)
         {
-            devicePreviewStatus.Text = $"Permintaan sesi melewati batas waktu: {ex.Message}";
+            ReportAccountActionStatus($"The session request timed out: {ex.Message}", error: true);
         }
         finally
         {
-            viewModeButton.Enabled = IsRemoteHostDevice(device);
-            requestFullAccess.Enabled = viewModeButton.Enabled;
-            requestFullAccess.Checked = false;
             UpdateDashboard();
         }
     }
-
     private async Task PollAccountSessionsAsync()
     {
         if (accountSessionPolling || accountApi is null || accountClosing)
         {
             return;
         }
-
         accountSessionPolling = true;
         try
         {
@@ -1899,8 +3140,7 @@ internal sealed class HomeForm : Form
             {
                 return;
             }
-
-            await PollIncomingAccountSessionsAsync();
+            await PollDevicePresenceAsync();
             await PollTrustedAccountSessionsAsync();
             await PollControllerAccountSessionAsync();
         }
@@ -1909,144 +3149,196 @@ internal sealed class HomeForm : Form
             accountSessionPolling = false;
         }
     }
-
-    private async Task PollIncomingAccountSessionsAsync()
+    private async Task PollDevicePresenceAsync()
     {
-        if (accountApi is null || accountHostIdentity is null)
+        if (accountApi is null || accountIdentity is null)
         {
             return;
         }
 
+        var now = DateTimeOffset.UtcNow;
+        if (now < nextDevicePresenceRefresh)
+        {
+            return;
+        }
+        nextDevicePresenceRefresh = now + DevicePresenceRefreshInterval;
         try
         {
-            var pendingSessions = await accountApi.GetPendingSessionsAsync(accountHostIdentity.Fingerprint);
-            foreach (var pending in pendingSessions)
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var devices = await accountApi.GetDevicesAsync(accountIdentity, timeout.Token);
+            if (accountClosing || accountApi is null)
             {
-                if (!promptedAccountSessions.Add(pending.Id))
+                return;
+            }
+            ApplyDevicePresence(devices);
+        }
+        catch (Exception ex) when (
+            ex is RemoteApiException or HttpRequestException or TaskCanceledException or
+                OperationCanceledException)
+        {
+            // Presence is best-effort; the next timer tick retries.
+        }
+    }
+    private void ApplyDevicePresence(IReadOnlyList<RemoteApiClient.DeviceResponse> devices)
+    {
+        var visible = devices
+            .Where(device => !IsLegacyControllerDevice(device) && !IsCurrentDevice(device))
+            .OrderBy(device => DisplayDeviceName(device.Name), StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var structureChanged = visible.Length != accountDevices.Count;
+        if (!structureChanged)
+        {
+            for (var i = 0; i < visible.Length; i++)
+            {
+                var existing = accountDevices[i];
+                var updated = visible[i];
+                if (existing.Id != updated.Id ||
+                    existing.Name != updated.Name ||
+                    existing.Fingerprint != updated.Fingerprint ||
+                    existing.SupportId != updated.SupportId)
                 {
-                    continue;
-                }
-
-                try
-                {
-                    DialogResult decision;
-                    bool trustController;
-                    bool fullAccess;
-                    using (var approval = new SessionApprovalDialog(pending))
-                    {
-                        if (Visible)
-                        {
-                            decision = approval.ShowDialog(this);
-                        }
-                        else
-                        {
-                            approval.StartPosition = FormStartPosition.CenterScreen;
-                            approval.ShowInTaskbar = true;
-                            approval.TopMost = true;
-                            decision = approval.ShowDialog();
-                        }
-
-                        trustController = approval.TrustController;
-                        fullAccess = approval.GrantFullAccess;
-                    }
-
-                    var approved = decision == DialogResult.Yes;
-                    var grantFullAccess = approved && fullAccess;
-                    var result = await accountApi.DecideSessionAsync(
-                        pending.Id,
-                        accountHostIdentity.Fingerprint,
-                        DeviceKeyRole.Host,
-                        approved,
-                        trustController: approved && trustController);
-                    if (result.Status == "Approved")
-                    {
-                        StartAccountHostShare(pending.Id, pending.ControllerName, grantFullAccess);
-                    }
-                }
-                catch (RemoteApiException ex)
-                {
-                    SetAccountNotice($"Permintaan sesi tidak dapat diproses: {ex.Message}", error: true);
-                }
-                catch (HttpRequestException ex)
-                {
-                    SetAccountNotice($"Server tidak tersedia saat memproses permintaan: {ex.Message}", error: true);
-                }
-                catch (TaskCanceledException ex)
-                {
-                    SetAccountNotice($"Waktu persetujuan sesi habis: {ex.Message}", error: true);
-                }
-                finally
-                {
-                    promptedAccountSessions.Remove(pending.Id);
+                    structureChanged = true;
+                    break;
                 }
             }
         }
-        catch (RemoteApiException ex)
-        {
-            SetAccountNotice($"Tidak dapat memeriksa permintaan Host: {ex.Message}", error: true);
-        }
-        catch (HttpRequestException ex)
-        {
-            SetAccountNotice($"Server tidak tersedia saat memeriksa permintaan Host: {ex.Message}", error: true);
-        }
-        catch (TaskCanceledException)
-        {
-            SetAccountNotice("Pemeriksaan permintaan Host melewati batas waktu.", error: true);
-        }
-    }
 
-    private async Task PollTrustedAccountSessionsAsync()
-    {
-        if (accountApi is null || accountHostIdentity is null)
+        if (structureChanged)
         {
+            DisplayDevices(devices);
             return;
         }
 
+        for (var i = 0; i < visible.Length; i++)
+        {
+            var existing = accountDevices[i];
+            var updated = visible[i];
+            var deviceChanged = existing != updated;
+            var online = IsDeviceOnline(updated);
+            if (deviceChanged)
+            {
+                accountDevices[i] = updated;
+            }
+
+            if (deviceRowsById.TryGetValue(updated.Id, out var row))
+            {
+                // Re-evaluate presence even when LastSeenAt did not change: a
+                // device that stopped polling becomes offline once the online
+                // window elapses.
+                if (deviceChanged || row.Online != online)
+                {
+                    row.UpdatePresence(deviceChanged ? updated : row.Device, online);
+                }
+            }
+
+            if (sidebarDeviceRowsById.TryGetValue(updated.Id, out var sidebarRow))
+            {
+                var color = online
+                    ? AppTheme.HomeAccent
+                    : Color.FromArgb(156, 163, 175);
+                if (sidebarRow.StatusColor != color)
+                {
+                    sidebarRow.StatusColor = color;
+                    sidebarRow.Invalidate();
+                }
+            }
+
+            if (selectedDevice is not null && selectedDevice.Id == updated.Id)
+            {
+                var wasOnline = IsDeviceOnline(selectedDevice);
+                if (deviceChanged)
+                {
+                    selectedDevice = updated;
+                }
+
+                if (deviceChanged || wasOnline != online)
+                {
+                    UpdateConnectionState();
+                }
+            }
+        }
+
+        supportView?.UpdateAccountDevices(accountDevices);
+    }
+    private async Task PollTrustedAccountSessionsAsync()
+    {
+        if (accountApi is null || accountIdentity is null)
+        {
+            return;
+        }
         try
         {
-            var trustedSessions = await accountApi.GetTrustedActiveSessionsAsync(accountHostIdentity.Fingerprint);
+            var trustedSessions = await accountApi.GetTrustedActiveSessionsAsync(accountIdentity.Fingerprint);
+            blockedAccountSessions.IntersectWith(trustedSessions.Select(session => session.Id));
+            if (!preferences.AllowSameAccountAccess)
+            {
+                foreach (var session in trustedSessions)
+                {
+                    if (blockedAccountSessions.Add(session.Id))
+                    {
+                        _ = EndBlockedAccountSessionAsync(session.Id);
+                    }
+                }
+                return;
+            }
             foreach (var session in trustedSessions)
             {
                 if (!accountShareTasks.ContainsKey(session.Id))
                 {
-                    StartAccountHostShare(session.Id, session.ControllerName);
+                    StartAccountHostShare(
+                        session.Id,
+                        session.ControllerName,
+                        session.FullAccess,
+                        transferOnly: session.TransferOnly);
                 }
             }
-
-            if (accountDetail.Text.StartsWith("Tidak dapat memeriksa sesi terpercaya:", StringComparison.Ordinal) ||
-                accountDetail.Text.StartsWith("Server tidak tersedia saat memeriksa sesi terpercaya:", StringComparison.Ordinal) ||
-                accountDetail.Text.StartsWith("Pemeriksaan sesi terpercaya melewati batas waktu.", StringComparison.Ordinal))
+            if (accountDetail.Text.StartsWith("Could not check trusted sessions:", StringComparison.Ordinal) || accountDetail.Text.StartsWith("The server is unavailable while checking trusted sessions:", StringComparison.Ordinal) || accountDetail.Text.StartsWith("Checking trusted sessions timed out.", StringComparison.Ordinal))
             {
-                SetAccountNotice("Server kembali terhubung.");
+                SetAccountNotice("Server reconnected.");
             }
         }
         catch (RemoteApiException ex)
         {
-            SetAccountNotice($"Tidak dapat memeriksa sesi terpercaya: {ex.Message}", error: true);
+            SetAccountNotice($"Could not check trusted sessions: {ex.Message}", error: true);
         }
         catch (HttpRequestException ex)
         {
-            SetAccountNotice($"Server tidak tersedia saat memeriksa sesi terpercaya: {ex.Message}", error: true);
+            SetAccountNotice($"The server is unavailable while checking trusted sessions: {ex.Message}", error: true);
         }
-        catch (TaskCanceledException ex)
+        catch (TaskCanceledException)
         {
-            SetAccountNotice($"Pemeriksaan sesi terpercaya melewati batas waktu: {ex.Message}", error: true);
+            SetAccountNotice("Checking trusted sessions timed out.", error: true);
         }
     }
-
-    private async Task PollControllerAccountSessionAsync()
+    private async Task EndBlockedAccountSessionAsync(Guid sessionId)
     {
-        if (accountApi is null || accountControllerIdentity is null)
+        if (accountApi is null || accountIdentity is null)
         {
             return;
         }
-
+        try
+        {
+            await accountApi.EndSessionAsync(
+                sessionId,
+                accountIdentity.Fingerprint,
+                accountIdentity,
+                DeviceKeyRole.Host);
+        }
+        catch (Exception ex) when (ex is RemoteApiException or HttpRequestException or TaskCanceledException)
+        {
+        }
+    }
+    private async Task PollControllerAccountSessionAsync()
+    {
+        if (accountApi is null || accountIdentity is null)
+        {
+            return;
+        }
         var sessionId = requestedAccountSessionId ?? activeControllerSessionId;
         if (sessionId is null)
         {
             return;
         }
-
         try
         {
             var session = await accountApi.GetSessionAsync(sessionId.Value);
@@ -2054,29 +3346,47 @@ internal sealed class HomeForm : Form
             {
                 requestedAccountSessionId = null;
                 activeControllerSessionId = sessionId;
-                devicePreviewStatus.Text = "Sesi disetujui. Membuka tampilan layar…";
-                var viewer = new ScreenViewerForm(accountApi, accountControllerIdentity, sessionId.Value);
+                var isSelfSession = selfSessionModes.TryGetValue(sessionId.Value, out var selfViewOnly);
+                ReportAccountActionStatus(isSelfSession
+                    ? selfViewOnly
+                        ? "Local view ready. Opening the preview..."
+                        : "Local desktop ready. Opening the preview..."
+                    : "Session approved. Opening the screen...");
+                var viewer = new ScreenViewerForm(
+                    accountApi,
+                    accountIdentity,
+                    sessionId.Value,
+                    localPreview: isSelfSession,
+                    localViewOnly: selfViewOnly,
+                    hostLabel: isSelfSession ? "this PC" : "the Host");
                 accountViewer = viewer;
                 viewer.FormClosed += async (_, _) =>
-                {
-                    if (ReferenceEquals(accountViewer, viewer))
-                    {
-                        accountViewer = null;
-                    }
-
-                    if (!accountClosing)
-                    {
-                        await EndAccountControllerSessionAsync(sessionId.Value);
-                    }
-
-                    activeControllerSessionId = null;
-                    if (!accountClosing)
-                    {
-                        devicePreviewStatus.Text =
-                            "Sesi tampilan berakhir. Pilih Mulai mode tampilan untuk menyambung lagi.";
-                        UpdateDashboard();
-                    }
-                };
+               {
+                   var wasSelfSession = selfSessionModes.Remove(sessionId.Value);
+                   if (wasSelfSession &&
+                       accountShareCancellations.TryGetValue(sessionId.Value, out var shareCancellation))
+                   {
+                       shareCancellation.Cancel();
+                   }
+                   if (ReferenceEquals(accountViewer, viewer))
+                   {
+                       accountViewer = null;
+                   }
+                   if (!accountClosing)
+                   {
+                       await EndAccountControllerSessionAsync(sessionId.Value);
+                   }
+                   activeControllerSessionId = null;
+                   if (!accountClosing)
+                   {
+                       ReportAccountActionStatus(wasSelfSession
+                           ? selfViewOnly
+                                ? "Local view session ended."
+                                : "Local desktop session ended."
+                           : "The view session has ended. Choose View mode to connect again.");
+                       UpdateDashboard();
+                   }
+               };
                 viewer.Show();
                 viewer.Activate();
                 UpdateDashboard();
@@ -2084,94 +3394,139 @@ internal sealed class HomeForm : Form
             else if (session.Status is "Ended" or "Rejected")
             {
                 requestedAccountSessionId = null;
+                selfSessionModes.Remove(sessionId.Value);
                 if (activeControllerSessionId == sessionId)
                 {
-                    accountViewer?.Close();
+                    accountViewer?.CloseWithoutPrompt();
                     activeControllerSessionId = null;
                 }
-                devicePreviewStatus.Text = session.Status == "Rejected"
-                    ? "Host menolak permintaan sesi."
-                    : "Sesi tampilan telah berakhir.";
+                ReportAccountActionStatus(
+                    session.Status == "Rejected" ? "The Host declined the session request." : "The view session has ended.",
+                    error: session.Status == "Rejected");
                 UpdateDashboard();
             }
             else if (session.ExpiresAt <= DateTimeOffset.UtcNow)
             {
                 requestedAccountSessionId = null;
-                devicePreviewStatus.Text = "Permintaan sesi kedaluwarsa sebelum disetujui.";
+                selfSessionModes.Remove(sessionId.Value);
+                ReportAccountActionStatus("The session request expired before it was approved.", error: true);
                 UpdateDashboard();
             }
         }
         catch (RemoteApiException ex)
         {
             requestedAccountSessionId = null;
-            devicePreviewStatus.Text = $"Tidak dapat memeriksa sesi: {ex.Message}";
+            ReportAccountActionStatus($"Could not check the session: {ex.Message}", error: true);
             UpdateDashboard();
         }
         catch (HttpRequestException ex)
         {
-            devicePreviewStatus.Text = $"Server tidak tersedia saat memeriksa sesi: {ex.Message}";
+            ReportAccountActionStatus($"The server is unavailable while checking the session: {ex.Message}", error: true);
         }
         catch (TaskCanceledException)
         {
-            devicePreviewStatus.Text = "Pemeriksaan sesi melewati batas waktu.";
+            ReportAccountActionStatus("Checking the session timed out.", error: true);
         }
     }
-
-    private void StartAccountHostShare(Guid sessionId, string controllerName, bool grantFullAccess = false)
+    private void StartAccountHostShare(
+        Guid sessionId,
+        string controllerName,
+        bool grantFullAccess = false,
+        bool selfSession = false,
+        bool transferOnly = false)
     {
-        if (accountHostIdentity is null || accountShareCancellations.ContainsKey(sessionId))
+        if (accountIdentity is null || accountShareCancellations.ContainsKey(sessionId))
         {
             return;
         }
-
         var cancellation = new CancellationTokenSource();
         accountShareCancellations.Add(sessionId, cancellation);
-        accountShareTasks.Add(sessionId, RunAccountHostShareAsync(
+        accountShareTasks.Add(
             sessionId,
-            controllerName,
-            grantFullAccess,
-            cancellation));
+            RunAccountHostShareAsync(
+                sessionId,
+                controllerName,
+                grantFullAccess,
+                selfSession,
+                cancellation,
+                transferOnly));
         UpdateDashboard();
     }
-
     private async Task RunAccountHostShareAsync(
         Guid sessionId,
         string controllerName,
         bool grantFullAccess,
-        CancellationTokenSource cancellation)
+        bool selfSession,
+        CancellationTokenSource cancellation,
+        bool transferOnly = false)
     {
-        if (accountApi is null || accountHostIdentity is null)
+        if (accountApi is null || accountIdentity is null)
         {
             return;
         }
-
+        if (transferOnly)
+        {
+            await RunTransferOnlyHostShareAsync(sessionId, controllerName, selfSession, cancellation);
+            return;
+        }
         var api = accountApi;
-        var identity = accountHostIdentity;
-        using var notice = new HostScreenShareForm(
+        var identity = accountIdentity;
+        var autoControl = grantFullAccess && !selfSession;
+        var viewOnly = !grantFullAccess && !selfSession;
+        var notice = new HostScreenShareForm(
             controllerName,
             cancellation.Cancel,
-            async token => await api.TrustControllerAsync(
-                sessionId,
-                identity.Fingerprint,
-                identity,
-                token));
-        hostNotices.Add(notice);
+            selfSession || autoControl || viewOnly
+                ? null
+                : async token => await api.TrustControllerAsync(
+                    sessionId,
+                    identity.Fingerprint,
+                    identity,
+                    token),
+            autoControl,
+            viewOnly,
+            startHidden: !selfSession,
+            localSession: selfSession);
+        using var noticeScope = notice;
+        if (selfSession)
+        {
+            notice.ShowInTaskbar = false;
+            _ = notice.Handle;
+        }
+        else
+        {
+            hostNotices.Add(notice);
+        }
+        using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
         try
         {
-            notice.Show(this);
-            notice.Activate();
-            var socket = await accountApi.ConnectScreenAsync(
+            using var link = await HostSessionLink.ConnectScreenAsync(
+                api,
+                identity,
                 sessionId,
-                accountHostIdentity,
-                DeviceKeyRole.Host,
-                cancellation.Token);
-            using var connection = new HostShareConnection(socket);
+                sessionCancellation.Token);
+            var connection = link.Connection;
+            SessionLiveness.CancelWhenCompleted(link.ReceiveTask, sessionCancellation);
+            _ = SessionLiveness.WatchAsync(
+                api,
+                sessionId,
+                () =>
+                {
+                    notice.SetStatus("The session was ended. Closing...");
+                    sessionCancellation.Cancel();
+                },
+                sessionCancellation.Token);
             notice.AttachConnection(connection);
-            using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
-            var receiveTask = connection.ReceiveAsync(sessionCancellation.Token);
-            notice.SetStatus(grantFullAccess
-                ? "Terhubung. Meminta akses penuh untuk sesi ini..."
-                : "Terhubung. Tutup jendela ini untuk menghentikan sesi.");
+            var preferences = AppPreferences.LoadOrDefault();
+            if (preferences.AllowFileTransferDuringRemoteSupport)
+            {
+                _ = link.AttachDataAsync(api, identity, sessionId, notice.AttachDataChannel, notice.SetFileStatus, sessionCancellation.Token);
+            }
+            else
+            {
+                notice.SetFileStatus("File transfer is turned off in Settings.");
+            }
+            notice.SetStatus(grantFullAccess ? "Connected. Full control is active for this session." : "Connected. Close this window to stop the session.");
             if (grantFullAccess)
             {
                 try
@@ -2180,22 +3535,36 @@ internal sealed class HomeForm : Form
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or WebSocketException)
                 {
-                    notice.SetStatus($"Terhubung, tetapi akses penuh gagal diminta: {ex.Message}");
+                    notice.SetStatus($"Connected, but full access could not be requested: {ex.Message}");
                 }
             }
-
+            VirtualDisplayLease? virtualDisplay = null;
+            DisplayConfigPrimarySwitch? layoutSwitch = null;
             try
             {
+                if (!selfSession && preferences.VirtualDisplayEnabled)
+                {
+                    virtualDisplay = NexaDeskVirtualDisplay.TryStartForSession();
+                    if (virtualDisplay is not null)
+                    {
+                        layoutSwitch = DisplayConfigPrimarySwitch.TryApply(virtualDisplay);
+                    }
+                }
                 await ScreenFrameStreamer.StreamAsync(connection, notice, sessionCancellation.Token);
             }
             finally
             {
+                layoutSwitch?.Restore();
+                virtualDisplay?.Dispose();
+                layoutSwitch?.RestoreAfterUnplug();
                 sessionCancellation.Cancel();
                 try
                 {
-                    await receiveTask;
+                    await link.ReceiveTask;
                 }
-                catch (Exception ex) when (ex is OperationCanceledException or WebSocketException)
+                catch (Exception ex) when (
+                    ex is OperationCanceledException or WebSocketException or
+                        ObjectDisposedException or IOException)
                 {
                 }
             }
@@ -2203,56 +3572,190 @@ internal sealed class HomeForm : Form
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
         }
+        catch (OperationCanceledException ex) when (!cancellation.IsCancellationRequested)
+        {
+            if (!sessionCancellation.IsCancellationRequested && ex is TaskCanceledException)
+            {
+                SetAccountNotice($"The Host session connection timed out: {ex.Message}", error: true);
+            }
+            else
+            {
+                // The linked session token is cancelled when the peer closes the
+                // connection or the server reports the session ended.
+                SetAccountNotice("The Host session ended.");
+            }
+        }
         catch (RemoteApiException ex)
         {
-            SetAccountNotice($"Sesi Host ditolak: {ex.Message}", error: true);
+            SetAccountNotice($"The Host session was declined: {ex.Message}", error: true);
         }
         catch (HttpRequestException ex)
         {
-            SetAccountNotice($"Server tidak tersedia untuk sesi Host: {ex.Message}", error: true);
+            SetAccountNotice($"The server is unavailable for the Host session: {ex.Message}", error: true);
         }
         catch (WebSocketException ex)
         {
             if (!cancellation.IsCancellationRequested)
             {
-                SetAccountNotice($"Sesi Host terputus: {ex.Message}", error: true);
+                SetAccountNotice($"The Host session disconnected: {ex.Message}", error: true);
             }
-        }
-        catch (TaskCanceledException ex)
-        {
-            SetAccountNotice($"Koneksi sesi Host melewati batas waktu: {ex.Message}", error: true);
         }
         catch (InvalidOperationException ex)
         {
-            SetAccountNotice($"Berbagi layar gagal: {ex.Message}", error: true);
+            SetAccountNotice($"Screen sharing failed: {ex.Message}", error: true);
         }
         finally
         {
             hostNotices.Remove(notice);
-            if (accountApi is not null && accountHostIdentity is not null)
+            if (accountApi is not null && accountIdentity is not null)
             {
                 try
                 {
-                    await accountApi.EndSessionAsync(
-                        sessionId,
-                        accountHostIdentity.Fingerprint,
-                        accountHostIdentity,
-                        DeviceKeyRole.Host);
+                    await accountApi.EndSessionAsync(sessionId, accountIdentity.Fingerprint, accountIdentity, DeviceKeyRole.Host);
                 }
                 catch (RemoteApiException ex)
                 {
-                    SetAccountNotice($"Sesi Host tidak dapat diakhiri dengan bersih: {ex.Message}", error: true);
+                    SetAccountNotice($"The Host session did not end cleanly: {ex.Message}", error: true);
                 }
                 catch (HttpRequestException ex)
                 {
-                    SetAccountNotice($"Server tidak tersedia saat mengakhiri sesi Host: {ex.Message}", error: true);
+                    SetAccountNotice($"The server is unavailable while ending the Host session: {ex.Message}", error: true);
                 }
                 catch (TaskCanceledException)
                 {
-                    SetAccountNotice("Pengakhiran sesi Host melewati batas waktu.", error: true);
+                    SetAccountNotice("Ending the Host session timed out.", error: true);
                 }
             }
+            accountShareCancellations.Remove(sessionId);
+            accountShareTasks.Remove(sessionId);
+            cancellation.Dispose();
+            UpdateDashboard();
+        }
+    }
+    private async Task RunTransferOnlyHostShareAsync(
+        Guid sessionId,
+        string controllerName,
+        bool selfSession,
+        CancellationTokenSource cancellation)
+    {
+        if (accountApi is null || accountIdentity is null)
+        {
+            return;
+        }
+        var api = accountApi;
+        var identity = accountIdentity;
+        var notice = new HostScreenShareForm(
+            controllerName,
+            cancellation.Cancel,
+            trustController: null,
+            autoControl: false,
+            viewOnly: false,
+            startHidden: !selfSession,
+            localSession: selfSession,
+            transferOnly: true);
+        using var noticeScope = notice;
+        if (selfSession)
+        {
+            notice.ShowInTaskbar = false;
+            _ = notice.Handle;
+        }
+        else
+        {
+            hostNotices.Add(notice);
+        }
+        using var sessionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        try
+        {
+            var preferences = AppPreferences.LoadOrDefault();
+            if (!preferences.AllowFileTransferDuringRemoteSupport)
+            {
+                notice.SetFileStatus("File transfer is turned off in Settings.");
+                notice.SetStatus("File transfer is turned off in Settings.");
+                cancellation.Cancel();
+                return;
+            }
 
+            using var link = await HostDataLink.ConnectAsync(
+                api,
+                identity,
+                sessionId,
+                sessionCancellation.Token);
+            notice.AttachDataChannel(link.Channel);
+            link.StartReceive();
+            SessionLiveness.CancelWhenCompleted(link.ReceiveTask, sessionCancellation);
+            _ = SessionLiveness.WatchAsync(
+                api,
+                sessionId,
+                () =>
+                {
+                    notice.SetStatus("The session has ended. Closing...");
+                    sessionCancellation.Cancel();
+                },
+                sessionCancellation.Token);
+            notice.SetStatus("Connected. File transfer session is active.");
+            try
+            {
+                await Task.Delay(Timeout.Infinite, sessionCancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            if (!sessionCancellation.IsCancellationRequested)
+            {
+                SetAccountNotice("The Host file transfer connection timed out.", error: true);
+            }
+            else
+            {
+                SetAccountNotice("The file transfer session ended.");
+            }
+        }
+        catch (RemoteApiException ex)
+        {
+            SetAccountNotice($"The file transfer session was declined: {ex.Message}", error: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            SetAccountNotice($"The server is unavailable for file transfer: {ex.Message}", error: true);
+        }
+        catch (WebSocketException ex)
+        {
+            if (!cancellation.IsCancellationRequested)
+            {
+                SetAccountNotice($"The file transfer channel disconnected: {ex.Message}", error: true);
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            SetAccountNotice($"File transfer is unavailable: {ex.Message}", error: true);
+        }
+        finally
+        {
+            hostNotices.Remove(notice);
+            if (accountApi is not null && accountIdentity is not null)
+            {
+                try
+                {
+                    await accountApi.EndSessionAsync(sessionId, accountIdentity.Fingerprint, accountIdentity, DeviceKeyRole.Host);
+                }
+                catch (RemoteApiException ex)
+                {
+                    SetAccountNotice($"The Host session did not end cleanly: {ex.Message}", error: true);
+                }
+                catch (HttpRequestException ex)
+                {
+                    SetAccountNotice($"The server is unavailable while ending the Host session: {ex.Message}", error: true);
+                }
+                catch (TaskCanceledException)
+                {
+                    SetAccountNotice("Ending the Host session timed out.", error: true);
+                }
+            }
             accountShareCancellations.Remove(sessionId);
             accountShareTasks.Remove(sessionId);
             cancellation.Dispose();
@@ -2262,143 +3765,179 @@ internal sealed class HomeForm : Form
 
     private async Task EndAccountControllerSessionAsync(Guid sessionId)
     {
-        if (accountApi is null || accountControllerIdentity is null)
+        if (accountApi is null || accountIdentity is null)
         {
             return;
         }
-
         try
         {
-            await accountApi.EndSessionAsync(
-                sessionId,
-                accountControllerIdentity.Fingerprint,
-                accountControllerIdentity,
-                DeviceKeyRole.Controller);
+            await accountApi.EndSessionAsync(sessionId, accountIdentity.Fingerprint, accountIdentity, DeviceKeyRole.Controller);
         }
         catch (RemoteApiException ex)
         {
-            devicePreviewStatus.Text = $"Sesi Controller tidak dapat diakhiri: {ex.Message}";
+            SetDeviceActionStatus($"Sesi Controller tidak dapat diakhiri: {ex.Message}");
         }
         catch (HttpRequestException ex)
         {
-            devicePreviewStatus.Text = $"Server tidak tersedia saat mengakhiri sesi: {ex.Message}";
+            SetDeviceActionStatus($"Server tidak tersedia saat mengakhiri sesi: {ex.Message}");
         }
         catch (TaskCanceledException)
         {
-            devicePreviewStatus.Text = "Pengakhiran sesi Controller melewati batas waktu.";
+            SetDeviceActionStatus("Pengakhiran sesi Controller melewati batas waktu.");
         }
     }
-
-    private void SetAccountNotice(string message, bool error = false)
+    private void PostToUi(Action action)
     {
-        accountDetail.Text = message;
-        accountDetail.ForeColor = error ? Color.FromArgb(248, 113, 113) : AppTheme.SidebarMuted;
-        if (dashboardAccountDetail is not null)
-        {
-            dashboardAccountDetail.Text = message;
-            dashboardAccountDetail.ForeColor = error ? AppTheme.Danger : AppTheme.Muted;
-        }
-    }
-
-    private void HandleWindowClosing(object? sender, FormClosingEventArgs e)
-    {
-        if (exitRequested ||
-            !preferences.MinimizeToTray ||
-            e.CloseReason != CloseReason.UserClosing)
+        if (IsDisposed || Disposing)
         {
             return;
         }
 
+        if (InvokeRequired)
+        {
+            try
+            {
+                if (IsHandleCreated)
+                {
+                    BeginInvoke(action);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+            }
+            return;
+        }
+
+        action();
+    }
+
+    private void ReportAccountActionStatus(string text, bool error = false)
+    {
+        SetDeviceActionStatus(text);
+        if (currentPage == AppPage.Support)
+        {
+            supportView?.SetAccountConnectStatus(text, error);
+        }
+    }
+    private void SetDeviceActionStatus(string text)
+    {
+        var routine = string.IsNullOrWhiteSpace(text) ||
+            text.StartsWith("This PC is ready", StringComparison.Ordinal) ||
+            text.StartsWith("Ready to request", StringComparison.Ordinal) ||
+            text.StartsWith("Sign in to start", StringComparison.Ordinal);
+        devicesActionStatus.Text = text;
+        devicesActionStatus.Visible = !routine;
+    }
+    private void SetAccountNotice(string message, bool error = false)
+    {
+        accountDetail.Text = message;
+        accountDetail.ForeColor = error ? Color.FromArgb(248, 113, 113) : AppTheme.HomeMuted;
+    }
+    private void HandleWindowClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (exitRequested || !preferences.MinimizeToTray || e.CloseReason != CloseReason.UserClosing)
+        {
+            return;
+        }
         EnsureTrayIcon();
         e.Cancel = true;
         Hide();
         if (!balloonShown && trayIcon is not null)
         {
             balloonShown = true;
-            trayIcon.ShowBalloonTip(
-                3000,
-                "Nexa Remote tetap berjalan",
-                "Akun, Remote Support, dan sesi aktif tetap tersedia di latar belakang.",
-                ToolTipIcon.Info);
+            trayIcon.ShowBalloonTip(3000, "NexaDesk tetap berjalan", "Akun, Remote Support, dan sesi aktif tetap tersedia di latar belakang.", ToolTipIcon.Info);
         }
     }
-
     private async Task HandleShutdownAsync(FormClosingEventArgs e)
     {
         if (e.Cancel || shutdownStarted)
         {
             return;
         }
-
         shutdownStarted = true;
         accountClosing = true;
         accountSessionTimer.Stop();
         var controllerSessionId = activeControllerSessionId ?? requestedAccountSessionId;
+        var transferSessionId = activeTransferSessionId;
+        activeTransferSessionId = null;
+        var transferCancellation = activeTransferCancellation;
+        activeTransferCancellation = null;
+        transferCancellation?.Cancel();
         foreach (var cancellation in accountShareCancellations.Values.ToArray())
         {
             cancellation.Cancel();
         }
-
-        var hasWork = controllerSessionId is not null ||
-                      accountShareTasks.Count > 0 ||
-                      supportView is not null;
+        var hasWork = controllerSessionId is not null || transferSessionId is not null ||
+            transferCancellation is not null || accountTransferForm is not null ||
+            accountTransferChannel is not null || accountShareTasks.Count > 0 || supportView is not null;
         if (!hasWork)
         {
             return;
         }
-
         e.Cancel = true;
         Enabled = false;
         try
         {
             if (accountViewer is not null)
             {
-                accountViewer.Close();
+                accountViewer.CloseWithoutPrompt();
                 accountViewer = null;
             }
-
+            if (accountTransferForm is not null)
+            {
+                accountTransferForm.Shutdown();
+                accountTransferForm = null;
+            }
+            accountTransferChannel?.Dispose();
+            accountTransferChannel = null;
             if (controllerSessionId is not null)
             {
                 await EndAccountControllerSessionAsync(controllerSessionId.Value);
             }
-
+            if (transferSessionId is not null)
+            {
+                await EndAccountControllerSessionAsync(transferSessionId.Value);
+            }
             if (accountShareTasks.Count > 0)
             {
                 try
                 {
                     await Task.WhenAll(accountShareTasks.Values.ToArray());
                 }
-                catch (Exception ex) when (
-                    ex is RemoteApiException or HttpRequestException or TaskCanceledException or
-                    WebSocketException or InvalidOperationException)
+                catch (Exception ex) when (ex is RemoteApiException or HttpRequestException or TaskCanceledException or WebSocketException or InvalidOperationException)
                 {
                 }
             }
-
             if (supportView is not null)
             {
                 try
                 {
                     await supportView.ShutdownAsync();
                 }
-                catch (Exception ex) when (
-                    ex is RemoteApiException or HttpRequestException or TaskCanceledException)
+                catch (Exception ex) when (ex is RemoteApiException or HttpRequestException or TaskCanceledException)
                 {
                 }
             }
         }
         finally
         {
+            transferCancellation?.Dispose();
             exitRequested = true;
             Close();
         }
     }
-
     private void CleanupOnClosed()
     {
         accountSessionTimer.Stop();
         accountSessionTimer.Dispose();
         applicationMenu.Dispose();
+        activeTransferCancellation?.Cancel();
+        activeTransferCancellation?.Dispose();
+        activeTransferCancellation = null;
+        accountTransferForm?.Shutdown();
+        accountTransferForm = null;
+        accountTransferChannel?.Dispose();
+        accountTransferChannel = null;
         foreach (var notice in hostNotices.ToArray())
         {
             try
@@ -2410,7 +3949,6 @@ internal sealed class HomeForm : Form
             {
             }
         }
-
         hostNotices.Clear();
         if (trayIcon is not null)
         {
@@ -2419,14 +3957,12 @@ internal sealed class HomeForm : Form
             trayIcon.Dispose();
             trayIcon = null;
         }
-
         accountApi?.Dispose();
         accountApi = null;
         supportView?.Dispose();
         supportView = null;
         updateCancellation?.Dispose();
         updateCancellation = null;
-
         if (preferences.KeepComputerAwake)
         {
             try
@@ -2438,7 +3974,6 @@ internal sealed class HomeForm : Form
             }
         }
     }
-
     private void EnsureTrayIcon()
     {
         if (trayIcon is not null)
@@ -2446,32 +3981,32 @@ internal sealed class HomeForm : Form
             trayIcon.Visible = true;
             return;
         }
-
         var menu = AppTheme.ContextMenu();
-        menu.Items.Add("Buka Nexa Remote", null, (_, _) => RestoreFromTray());
+        menu.Items.Add("Buka NexaDesk", null, (_, _) => RestoreFromTray());
         menu.Items.Add("Remote Support", null, (_, _) =>
-        {
-            RestoreFromTray();
-            NavigateTo(AppPage.Support);
-        });
+       {
+           RestoreFromTray();
+           NavigateTo(AppPage.Support);
+       })
+       ;
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Periksa pembaruan", null, async (_, _) => await CheckForUpdatesAsync());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Keluar", null, (_, _) =>
-        {
-            exitRequested = true;
-            Close();
-        });
+       {
+           exitRequested = true;
+           Close();
+       })
+       ;
         trayIcon = new NotifyIcon
         {
             ContextMenuStrip = menu,
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
-            Text = "Nexa Remote",
+            Text = "NexaDesk",
             Visible = true,
         };
         trayIcon.DoubleClick += (_, _) => RestoreFromTray();
     }
-
     private void RestoreFromTray()
     {
         Show();
@@ -2479,27 +4014,56 @@ internal sealed class HomeForm : Form
         Activate();
         BringToFront();
     }
+    private ContextMenuStrip CreateAccountMenu()
+    {
+        var menu = AppTheme.ContextMenu();
+        menu.Items.Add("Manage devices", null, (_, _) => NavigateTo(AppPage.Devices));
+        menu.Items.Add("Remote Support", null, (_, _) => NavigateTo(AppPage.Support));
+        menu.Items.Add("Settings", null, (_, _) => NavigateTo(AppPage.Settings));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Log Out", null, async (_, _) => await ChangeAccountAsync());
+        return menu;
+    }
 
     private ContextMenuStrip CreateApplicationMenu()
     {
-        var menu = AppTheme.ContextMenu();
-        menu.Items.Add("Remote Support", null, (_, _) => NavigateTo(AppPage.Support));
-        menu.Items.Add("Perangkat", null, (_, _) => NavigateTo(AppPage.Devices));
-        menu.Items.Add("Pengaturan", null, (_, _) => NavigateTo(AppPage.Settings));
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Bantuan & umpan balik", null, (_, _) => ShowHelpAndFeedback());
-        menu.Items.Add("Hubungi kami", null, (_, _) => OpenContactPage());
-        menu.Items.Add("Tentang Nexa Remote", null, (_, _) => ShowAbout());
-        menu.Items.Add(new ToolStripSeparator());
+        var menu = AppTheme.TopMenu();
+        menu.Items.Add(TopMenuItem("Settings", "settings", (_, _) => NavigateTo(AppPage.Settings)));
+        menu.Items.Add(TopMenuItem("Contact Us", "contact", (_, _) => OpenContactPage()));
+        menu.Items.Add(TopMenuItem("About", "about", (_, _) => ShowAbout()));
+        menu.Items.Add(new ToolStripSeparator
+        {
+            AutoSize = false,
+            Height = 9,
+            Width = 272,
+        });
+        updateMenuItem.Tag = "update";
+        StyleTopMenuItem(updateMenuItem);
         updateMenuItem.Click += async (_, _) => await CheckForUpdatesAsync();
         menu.Items.Add(updateMenuItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Keluar", null, (_, _) =>
-        {
-            exitRequested = true;
-            Close();
-        });
+        menu.AutoSize = false;
+        menu.Size = new Size(272, 165);
         return menu;
+    }
+
+    private static ToolStripMenuItem TopMenuItem(string text, string icon, EventHandler onClick)
+    {
+        var item = new ToolStripMenuItem(text)
+        {
+            Tag = icon,
+        };
+        StyleTopMenuItem(item);
+        item.Click += onClick;
+        return item;
+    }
+
+    private static void StyleTopMenuItem(ToolStripMenuItem item)
+    {
+        item.AutoSize = false;
+        item.Height = 36;
+        item.Padding = Padding.Empty;
+        item.TextAlign = ContentAlignment.MiddleLeft;
+        item.Width = 272;
     }
 
     private string? SavePreferences(AppPreferences updated)
@@ -2511,19 +4075,16 @@ internal sealed class HomeForm : Form
             {
                 AppPreferences.SetStartWithWindows(updated.StartWithWindows);
             }
-
             if (updated.KeepComputerAwake != previous.KeepComputerAwake)
             {
                 AppPreferences.SetKeepComputerAwake(updated.KeepComputerAwake);
             }
-
             updated.Save();
             preferences = updated;
+            ProxyRuntime.Apply(updated);
             return null;
         }
-        catch (Exception ex) when (
-            ex is IOException or UnauthorizedAccessException or Win32Exception or
-            InvalidOperationException or System.Security.SecurityException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or System.Security.SecurityException)
         {
             try
             {
@@ -2531,69 +4092,42 @@ internal sealed class HomeForm : Form
                 {
                     AppPreferences.SetStartWithWindows(previous.StartWithWindows);
                 }
-
                 if (updated.KeepComputerAwake != previous.KeepComputerAwake)
                 {
                     AppPreferences.SetKeepComputerAwake(previous.KeepComputerAwake);
                 }
             }
-            catch (Exception revertException) when (
-                revertException is Win32Exception or InvalidOperationException or
-                UnauthorizedAccessException or System.Security.SecurityException)
+            catch (Exception revertException) when (revertException is Win32Exception or InvalidOperationException or UnauthorizedAccessException or System.Security.SecurityException)
             {
             }
-
             return $"Tidak dapat menyimpan pengaturan: {ex.Message}";
         }
     }
-
-    private void ShowHelpAndFeedback()
-    {
-        MessageBox.Show(
-            this,
-            "Tampilan layar: pilih perangkat Host lain di halaman Perangkat, lalu tekan " +
-            "\"Mulai mode tampilan\". Host harus menyetujui permintaan.\n\n" +
-            "Remote Support tanpa login: buka halaman Remote Support dan masukkan Device ID " +
-            "Host beserta kode sementara.\n\n" +
-            "Jendela dapat ditutup dan Nexa Remote tetap berjalan di tray. Untuk benar-benar " +
-            "keluar, gunakan menu tray atau menu aplikasi > Keluar.",
-            "Bantuan & umpan balik",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
-    }
-
     private void OpenContactPage()
     {
         try
         {
-            Process.Start(new ProcessStartInfo("https://cslink.web.id/") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo("https://cslink.web.id/")
+            {
+                UseShellExecute = true
+            })
+           ;
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
-            MessageBox.Show(this, $"Tidak dapat membuka halaman kontak.\n{ex.Message}",
-                "Hubungi kami", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, $"Tidak dapat membuka halaman kontak.\n{ex.Message}", "Hubungi kami", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
-
     private void ShowAbout()
     {
-        MessageBox.Show(
-            this,
-            $"Nexa Remote\nVersi {Application.ProductVersion}\nBuild {AppBuildInfo.BuildNumber}\n\n" +
-            "Aplikasi remote access Windows dengan sumber terbuka.\n" +
-            "Stream layar berjalan di jendela terpisah dan mengikuti resolusi Host.",
-            "Tentang Nexa Remote",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+        MessageBox.Show(this, $"NexaDesk\nVersi {Application.ProductVersion.Split('+')[0]}\nBuild {AppBuildInfo.BuildNumber}\n\n" + "Aplikasi remote access Windows dengan sumber terbuka.\n" + "Stream layar berjalan di jendela terpisah dan mengikuti resolusi Host.", "Tentang NexaDesk", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
-
     private async Task CheckForUpdatesAsync(bool automatic = false)
     {
         if (updateCheckRunning)
         {
             return;
         }
-
         updateCheckRunning = true;
         updatePill.Enabled = false;
         updatePill.Text = "Memeriksa…";
@@ -2604,44 +4138,24 @@ internal sealed class HomeForm : Form
             if (update is null)
             {
                 updatePill.Text = "Terbaru";
-                updateMenuItem.Text = "Periksa pembaruan";
+                updateMenuItem.Text = "Check for updates";
                 if (!automatic)
                 {
-                    MessageBox.Show(
-                        this,
-                        $"Nexa Remote sudah versi terbaru (build {AppBuildInfo.BuildNumber}).",
-                        "Periksa pembaruan",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
+                    MessageBox.Show(this, $"NexaDesk sudah versi terbaru (build {AppBuildInfo.BuildNumber}).", "Periksa pembaruan", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
-
                 return;
             }
-
             updatePill.Text = $"Build {update.BuildNumber} tersedia";
-            updateMenuItem.Text = $"Pembaruan build {update.BuildNumber}";
+            updateMenuItem.Text = $"Update build {update.BuildNumber}";
             if (automatic)
             {
                 return;
             }
-
-            var confirmation = MessageBox.Show(
-                this,
-                "Build baru tersedia.\n\n" +
-                $"Build terpasang: {AppBuildInfo.BuildNumber}\n" +
-                $"Build baru: {update.BuildNumber} ({update.Version})\n\n" +
-                $"Catatan rilis:\n{update.ReleaseNotes}\n\n" +
-                "Installer belum ditandatangani Authenticode. Windows dapat menampilkan " +
-                "peringatan publisher tidak dikenal. Lanjutkan hanya jika Anda memercayai cslink.web.id.\n\n" +
-                "Unduh dan buka installer?",
-                "Pembaruan Nexa Remote",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Information);
+            var confirmation = MessageBox.Show(this, "Build baru tersedia.\n\n" + $"Build terpasang: {AppBuildInfo.BuildNumber}\n" + $"Build baru: {update.BuildNumber} ({update.Version})\n\n" + $"Catatan rilis:\n{update.ReleaseNotes}\n\n" + "Installer belum ditandatangani Authenticode. Windows dapat menampilkan " + "peringatan publisher tidak dikenal. Lanjutkan hanya jika Anda memercayai cslink.web.id.\n\n" + "Unduh dan buka installer?", "Pembaruan NexaDesk", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (confirmation != DialogResult.Yes)
             {
                 return;
             }
-
             await DownloadAndLaunchAsync(updateClient, update);
         }
         catch (RemoteApiException ex)
@@ -2686,7 +4200,6 @@ internal sealed class HomeForm : Form
             }
         }
     }
-
     private async Task DownloadAndLaunchAsync(AppUpdateClient client, AppUpdateManifest update)
     {
         updateCancellation?.Dispose();
@@ -2696,23 +4209,23 @@ internal sealed class HomeForm : Form
         try
         {
             var progress = new Progress<AppUpdateProgress>(ApplyUpdateProgress);
-            var installerPath = await client.DownloadInstallerAsync(
-                update,
-                progress,
-                updateCancellation.Token);
+            var installerPath = await client.DownloadInstallerAsync(update, progress, updateCancellation.Token);
             updateProgressLocked = true;
             updateProgress.Value = 1;
             updatePercent.Text = "100%";
             updateStage.Text = "Membuka installer…";
-            updateDetail.Text = "Ikuti petunjuk Windows. Installer dapat menutup Nexa Remote untuk mengganti berkas.";
-            var installer = Process.Start(new ProcessStartInfo(installerPath) { UseShellExecute = true });
+            updateDetail.Text = "Ikuti petunjuk Windows. Installer dapat menutup NexaDesk untuk mengganti berkas.";
+            var installer = Process.Start(new ProcessStartInfo(installerPath)
+            {
+                UseShellExecute = true
+            })
+           ;
             if (installer is null)
             {
                 throw new InvalidOperationException("Windows tidak membuka installer pembaruan.");
             }
-
             updateStage.Text = "Installer telah dibuka.";
-            updateDetail.Text = "Selesaikan pemasangan di jendela Windows. Setelah selesai, buka Nexa Remote kembali.";
+            updateDetail.Text = "Selesaikan pemasangan di jendela Windows. Setelah selesai, buka NexaDesk kembali.";
             updateCancelButton.Visible = false;
             updateCloseButton.Visible = true;
             updateCloseButton.Enabled = true;
@@ -2768,7 +4281,6 @@ internal sealed class HomeForm : Form
             }
         }
     }
-
     private void ShowUpdateOverlay(AppUpdateManifest update)
     {
         updateProgressLocked = false;
@@ -2785,14 +4297,12 @@ internal sealed class HomeForm : Form
         updateOverlay.Visible = true;
         updateOverlay.BringToFront();
     }
-
     private void ApplyUpdateProgress(AppUpdateProgress update)
     {
         if (updateOverlay.IsDisposed || updateProgressLocked)
         {
             return;
         }
-
         switch (update.Stage)
         {
             case "verify":
@@ -2807,21 +4317,14 @@ internal sealed class HomeForm : Form
                 updateCancelButton.Visible = false;
                 break;
             default:
-                var fraction = update.TotalBytes is > 0
-                    ? Math.Clamp(update.ReceivedBytes / (double)update.TotalBytes.Value, 0d, 1d)
-                    : 0d;
+                var fraction = update.TotalBytes is > 0 ? Math.Clamp(update.ReceivedBytes / (double)update.TotalBytes.Value, 0d, 1d) : 0d;
                 updateProgress.Value = fraction;
-                updatePercent.Text = update.TotalBytes is > 0
-                    ? $"{fraction * 100:0}%"
-                    : "…";
-                updateDetail.Text = update.TotalBytes is > 0
-                    ? $"{FormatBytes(update.ReceivedBytes)} dari {FormatBytes(update.TotalBytes.Value)}"
-                    : $"{FormatBytes(update.ReceivedBytes)} terunduh";
+                updatePercent.Text = update.TotalBytes is > 0 ? $"{fraction * 100:0}%" : "…";
+                updateDetail.Text = update.TotalBytes is > 0 ? $"{FormatBytes(update.ReceivedBytes)} dari {FormatBytes(update.TotalBytes.Value)}" : $"{FormatBytes(update.ReceivedBytes)} terunduh";
                 updateStage.Text = "Mengunduh installer…";
                 break;
         }
     }
-
     private void ShowUpdateError(string message, bool automatic)
     {
         if (updateOverlay.Visible)
@@ -2829,16 +4332,12 @@ internal sealed class HomeForm : Form
             ShowOverlayUpdateError(message);
             return;
         }
-
         if (!automatic)
         {
-            MessageBox.Show(this, message, "Pembaruan gagal",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, message, "Pembaruan gagal", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-
         updatePill.Text = "Pembaruan gagal";
     }
-
     private void ShowOverlayUpdateError(string message)
     {
         updateProgressLocked = true;
@@ -2852,28 +4351,31 @@ internal sealed class HomeForm : Form
         updateCloseButton.Enabled = true;
         updatePill.Text = "Pembaruan gagal";
     }
-
     private static string FormatBytes(long bytes)
     {
         if (bytes < 1024)
         {
             return $"{bytes} B";
         }
-
         if (bytes < 1024 * 1024)
         {
             return $"{bytes / 1024d:0.0} KB";
         }
-
         return $"{bytes / (1024d * 1024d):0.0} MB";
     }
 }
-
 internal enum AppPage
 {
+    GetStarted,
     Dashboard,
     Devices,
     Support,
     Trusted,
     Settings,
+}
+internal static class NativeMethods
+{
+    [DllImport("user32.dll")] internal static extern bool ReleaseCapture();
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] internal static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 }

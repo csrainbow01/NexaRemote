@@ -142,7 +142,21 @@ async function openLocalWebSocket(path, token) {
   return {
     sendFrame(opcode, payload) {
       const mask = crypto.randomBytes(4);
-      const header = Buffer.from([0x80 | opcode, 0x80 | payload.length]);
+      const length = payload.length;
+      let header;
+      if (length < 126) {
+        header = Buffer.from([0x80 | opcode, 0x80 | length]);
+      } else if (length <= 0xffff) {
+        header = Buffer.alloc(4);
+        header[0] = 0x80 | opcode;
+        header[1] = 0x80 | 126;
+        header.writeUInt16BE(length, 2);
+      } else {
+        header = Buffer.alloc(10);
+        header[0] = 0x80 | opcode;
+        header[1] = 0x80 | 127;
+        header.writeBigUInt64BE(BigInt(length), 2);
+      }
       const masked = Buffer.from(payload);
       for (let index = 0; index < masked.length; index += 1) {
         masked[index] ^= mask[index % mask.length];
@@ -199,6 +213,164 @@ async function expectNoFrame(socket, timeoutMs, label) {
   }
 }
 
+async function exerciseDataChannel(hostSocket, controllerSocket, label) {
+  const id = crypto.randomUUID();
+  const offer = Buffer.from(JSON.stringify({
+    type: "file-offer",
+    id,
+    name: "smoke-test.txt",
+    size: 11,
+  }));
+  hostSocket.sendFrame(0x1, offer);
+  const relayedOffer = await controllerSocket.receiveFrame();
+  if (relayedOffer.opcode !== 0x1 || !relayedOffer.payload.equals(offer)) {
+    throw new Error(`${label}: the file offer was not relayed to the Controller.`);
+  }
+  const transferId = crypto.randomBytes(16);
+  const chunk = Buffer.concat([transferId, Buffer.from("hello world")]);
+  hostSocket.sendFrame(0x2, chunk);
+  const relayedChunk = await controllerSocket.receiveFrame();
+  if (relayedChunk.opcode !== 0x2 || !relayedChunk.payload.equals(chunk)) {
+    throw new Error(`${label}: the file chunk was not relayed to the Controller.`);
+  }
+  const ack = Buffer.from(JSON.stringify({ type: "file-ack", id, ok: true }));
+  controllerSocket.sendFrame(0x1, ack);
+  const relayedAck = await hostSocket.receiveFrame();
+  if (relayedAck.opcode !== 0x1 || !relayedAck.payload.equals(ack)) {
+    throw new Error(`${label}: the file acknowledgement was not relayed to the Host.`);
+  }
+  const chunkAck = Buffer.from(JSON.stringify({
+    type: "file-chunk-ack",
+    id,
+    index: 3,
+  }));
+  controllerSocket.sendFrame(0x1, chunkAck);
+  const relayedChunkAck = await hostSocket.receiveFrame();
+  if (relayedChunkAck.opcode !== 0x1 || !relayedChunkAck.payload.equals(chunkAck)) {
+    throw new Error(`${label}: the file chunk acknowledgement was not relayed to the Host.`);
+  }
+  const ping = Buffer.from(JSON.stringify({ type: "data-ping" }));
+  hostSocket.sendFrame(0x1, ping);
+  const relayedPing = await controllerSocket.receiveFrame();
+  if (relayedPing.opcode !== 0x1 || !relayedPing.payload.equals(ping)) {
+    throw new Error(`${label}: data-ping was not relayed to the Controller.`);
+  }
+  const pong = Buffer.from(JSON.stringify({ type: "data-pong" }));
+  controllerSocket.sendFrame(0x1, pong);
+  const relayedPong = await hostSocket.receiveFrame();
+  if (relayedPong.opcode !== 0x1 || !relayedPong.payload.equals(pong)) {
+    throw new Error(`${label}: data-pong was not relayed to the Host.`);
+  }
+  const clipboardFiles = Buffer.from(JSON.stringify({
+    type: "clipboard-files",
+    batchId: crypto.randomUUID(),
+    files: [crypto.randomUUID(), crypto.randomUUID()],
+  }));
+  controllerSocket.sendFrame(0x1, clipboardFiles);
+  const relayedClipboardFiles = await hostSocket.receiveFrame();
+  if (relayedClipboardFiles.opcode !== 0x1 || !relayedClipboardFiles.payload.equals(clipboardFiles)) {
+    throw new Error(`${label}: clipboard-files was not relayed to the Host.`);
+  }
+}
+
+async function exerciseP0Relay(hostSocket, controllerSocket, label) {
+  async function expectRelay(sender, receiver, message, direction) {
+    const payload = Buffer.from(JSON.stringify(message));
+    sender.sendFrame(0x1, payload);
+    const frame = await receiver.receiveFrame();
+    if (frame.opcode !== 0x1 || !frame.payload.equals(payload)) {
+      throw new Error(`${label}: ${message.type} was not relayed ${direction}.`);
+    }
+  }
+
+  await expectRelay(controllerSocket, hostSocket, {
+    type: "screen-protocol",
+    version: 2,
+  }, "to the Host");
+
+  await expectRelay(controllerSocket, hostSocket, {
+    type: "stream-feedback",
+    rttMs: 12,
+    recvFps: 29.5,
+    queue: 1,
+    dropped: 0,
+    frameAgeMs: 20,
+    requestKeyframe: false,
+  }, "to the Host");
+
+  const probe = {
+    type: "latency-probe",
+    id: 7,
+    t0: Date.now(),
+  };
+  await expectRelay(controllerSocket, hostSocket, probe, "to the Host");
+  await expectRelay(hostSocket, controllerSocket, probe, "back to the Controller");
+
+  await expectRelay(hostSocket, controllerSocket, {
+    type: "screen-protocol",
+    version: 2,
+    codec: "h264",
+    width: 1280,
+    height: 720,
+    fps: 30,
+    bitrate: 2000000,
+  }, "to the Controller");
+
+  const burstTotal = 320;
+  for (let index = 0; index < burstTotal; index++) {
+    controllerSocket.sendFrame(0x1, Buffer.from(JSON.stringify({
+      type: "input",
+      kind: "mouse-move",
+      x: (index % 100) / 100,
+      y: 0.5,
+    })));
+  }
+  const marker = Buffer.from(JSON.stringify({
+    type: "input",
+    kind: "key",
+    vk: 66,
+    down: true,
+    extended: false,
+  }));
+  controllerSocket.sendFrame(0x1, marker);
+  let forwardedMoves = 0;
+  let markerSeen = false;
+  for (let received = 0; received <= burstTotal; received++) {
+    const frame = await hostSocket.receiveFrame();
+    if (frame.opcode !== 0x1) {
+      throw new Error(`${label}: the input burst produced a non-text frame.`);
+    }
+    if (frame.payload.equals(marker)) {
+      markerSeen = true;
+      break;
+    }
+    let message;
+    try {
+      message = JSON.parse(frame.payload.toString("utf8"));
+    } catch {
+      throw new Error(`${label}: the input burst produced invalid JSON.`);
+    }
+    if (message.type !== "input" || message.kind !== "mouse-move") {
+      throw new Error(`${label}: unexpected frame during the input burst: ${message.type}.`);
+    }
+    forwardedMoves++;
+  }
+  if (!markerSeen) {
+    throw new Error(`${label}: the key input after the mouse burst was not relayed.`);
+  }
+  if (forwardedMoves < 140 || forwardedMoves >= burstTotal) {
+    throw new Error(
+      `${label}: the mouse burst forwarded ${forwardedMoves} of ${burstTotal} moves instead of dropping excess moves.`,
+    );
+  }
+
+  await expectRelay(controllerSocket, hostSocket, {
+    type: "latency-probe",
+    id: 8,
+    t0: Date.now(),
+  }, "after the input burst");
+}
+
 async function enrollDevice(name, token, apiPrefix = "/api") {
   const identity = createDeviceIdentity();
   const challenge = await request(`${apiPrefix}/challenges`, "POST", undefined, token);
@@ -212,6 +384,166 @@ async function enrollDevice(name, token, apiPrefix = "/api") {
   const device = await request(`${apiPrefix}/devices`, "POST", enrollment, token);
   await request(`${apiPrefix}/devices`, "POST", enrollment, token, 401);
   return { identity, device };
+}
+
+async function exerciseDirectEndpoint({
+  session,
+  host,
+  controller,
+  token,
+  apiPrefix = "/api",
+  label,
+}) {
+  const hostFingerprint = host.identity.fingerprint;
+  const controllerFingerprint = controller.identity.fingerprint;
+  const sessionId = session.id;
+  const compactSessionId = sessionId.replaceAll("-", "");
+  const endpointPath = `${apiPrefix}/sessions/${sessionId}/direct-endpoint`;
+  const statusPath = `${endpointPath}/status`;
+  const statusBefore = await request(
+    `${statusPath}?fingerprint=${controllerFingerprint}`,
+    "GET",
+    undefined,
+    token,
+  );
+  if (statusBefore.available !== false) {
+    throw new Error(`${label}: an unregistered direct endpoint was reported as available.`);
+  }
+  await request(
+    `${statusPath}?fingerprint=${hostFingerprint}`,
+    "GET",
+    undefined,
+    token,
+    401,
+  );
+
+  // Structural validation happens before proof consumption.
+  await request(`${endpointPath}?fingerprint=${hostFingerprint}`, "POST", {
+    candidates: [],
+    certificateFingerprint: "0".repeat(64),
+    key: "A".repeat(43),
+    challengeId: crypto.randomUUID(),
+    signature: Buffer.alloc(64).toString("base64"),
+  }, token, 400);
+  await request(`${endpointPath}?fingerprint=${hostFingerprint}`, "POST", {
+    candidates: [{ host: "not-an-ip", port: 45678 }],
+    certificateFingerprint: "0".repeat(64),
+    key: "A".repeat(43),
+    challengeId: crypto.randomUUID(),
+    signature: Buffer.alloc(64).toString("base64"),
+  }, token, 400);
+
+  // Only the session's Host device may register, and only after a valid proof.
+  await request(`${endpointPath}?fingerprint=${controllerFingerprint}`, "POST", {
+    candidates: [{ host: "192.168.1.20", port: 45678 }],
+    certificateFingerprint: "0".repeat(64),
+    key: "A".repeat(43),
+    challengeId: crypto.randomUUID(),
+    signature: Buffer.alloc(64).toString("base64"),
+  }, token, 401);
+
+  const candidates = [
+    { host: "192.168.1.20", port: 45678 },
+    { host: "100.64.1.20", port: 45678 },
+  ];
+  const certificateFingerprint = crypto.randomBytes(32).toString("hex");
+  const key = crypto.randomBytes(32).toString("base64url");
+  const registerChallenge = await request(`${apiPrefix}/challenges`, "POST", undefined, token);
+  const registerResource = `${compactSessionId}|host|${hostFingerprint}`;
+  await request(`${endpointPath}?fingerprint=${hostFingerprint}`, "POST", {
+    candidates,
+    certificateFingerprint,
+    key,
+    challengeId: registerChallenge.id,
+    signature: signProof(
+      host.identity,
+      "direct-register",
+      registerChallenge,
+      registerResource,
+    ),
+  }, token, 204);
+
+  // A lookup with an invalid Controller proof must be rejected.
+  const badLookupChallenge = await request(`${apiPrefix}/challenges`, "POST", undefined, token);
+  const lookupResource = `${compactSessionId}|controller|${controllerFingerprint}`;
+  await request(
+    `${endpointPath}?role=controller&fingerprint=${controllerFingerprint}` +
+      `&challengeId=${badLookupChallenge.id}` +
+      `&signature=${encodeURIComponent(signProof(
+        controller.identity,
+        "direct-lookup",
+        badLookupChallenge,
+        `${lookupResource}|wrong`,
+      ))}`,
+    "GET",
+    undefined,
+    token,
+    401,
+  );
+
+  const lookupChallenge = await request(`${apiPrefix}/challenges`, "POST", undefined, token);
+  const endpoint = await request(
+    `${endpointPath}?role=controller&fingerprint=${controllerFingerprint}` +
+      `&challengeId=${lookupChallenge.id}` +
+      `&signature=${encodeURIComponent(signProof(
+        controller.identity,
+        "direct-lookup",
+        lookupChallenge,
+        lookupResource,
+      ))}`,
+    "GET",
+    undefined,
+    token,
+  );
+  if (endpoint.certificateFingerprint !== certificateFingerprint || endpoint.key !== key ||
+      JSON.stringify(endpoint.candidates) !== JSON.stringify(candidates)) {
+    throw new Error(`${label}: the Controller did not receive the registered direct endpoint.`);
+  }
+  const statusAfter = await request(
+    `${statusPath}?fingerprint=${controllerFingerprint}`,
+    "GET",
+    undefined,
+    token,
+  );
+  if (statusAfter.available !== true) {
+    throw new Error(`${label}: a registered direct endpoint was not reported as available.`);
+  }
+}
+
+async function exerciseClearedDirectEndpoint({
+  session,
+  controller,
+  token,
+  apiPrefix = "/api",
+}) {
+  const compactSessionId = session.id.replaceAll("-", "");
+  const controllerFingerprint = controller.identity.fingerprint;
+  // The session is approved when the endpoint is active; after the session
+  // ended neither the status nor the signed lookup may expose the endpoint.
+  await request(
+    `${apiPrefix}/sessions/${session.id}/direct-endpoint/status?fingerprint=${controllerFingerprint}`,
+    "GET",
+    undefined,
+    token,
+    404,
+  );
+  const challenge = await request(`${apiPrefix}/challenges`, "POST", undefined, token);
+  const resource = `${compactSessionId}|controller|${controllerFingerprint}`;
+  await request(
+    `${apiPrefix}/sessions/${session.id}/direct-endpoint` +
+      `?role=controller&fingerprint=${controllerFingerprint}` +
+      `&challengeId=${challenge.id}` +
+      `&signature=${encodeURIComponent(signProof(
+        controller.identity,
+        "direct-lookup",
+        challenge,
+        resource,
+      ))}`,
+    "GET",
+    undefined,
+    token,
+    404,
+  );
 }
 
 async function run() {
@@ -256,192 +588,58 @@ async function run() {
   const hostFingerprint = host.device.fingerprint;
   const controllerFingerprint = controller.device.fingerprint;
 
-  const pendingChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const pendingResource = `${hostId.replaceAll("-", "")}|${controllerFingerprint}`;
-  const pendingSession = await request("/api/sessions", "POST", {
-    hostDeviceId: hostId,
-    controllerFingerprint,
-    challengeId: pendingChallenge.id,
-    signature: signProof(
-      controller.identity,
-      "session-request",
-      pendingChallenge,
-      pendingResource,
-    ),
-  }, login.accessToken, 202);
-  if (pendingSession.status !== "Pending") {
-    throw new Error("An account session request was not left pending for Host approval.");
-  }
-  const cancelChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const cancelResource =
-    `${pendingSession.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
-  await request(
-    `/api/sessions/${pendingSession.id}/end?fingerprint=${controllerFingerprint}`,
-    "POST",
-    {
-      role: "controller",
-      challengeId: cancelChallenge.id,
-      signature: signProof(controller.identity, "session-end", cancelChallenge, cancelResource),
-    },
-    login.accessToken,
-  );
-  const cancelledPendingSession = await request(
-    `/api/sessions/${pendingSession.id}`,
+  // Presence: the device list poll carries the caller fingerprint so a signed-in
+  // device stays online, and creating a session marks both participants online.
+  const enrolledAt = Date.parse(host.device.lastSeenAt);
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  const afterHeartbeat = await request(
+    `/api/devices?fingerprint=${hostFingerprint}`,
     "GET",
     undefined,
     login.accessToken,
   );
-  if (cancelledPendingSession.status !== "Ended") {
-    throw new Error("A Controller could not cancel its pending account session.");
+  const hostRow = afterHeartbeat.find((entry) => entry.id === hostId);
+  const controllerRowAfterHeartbeat = afterHeartbeat.find((entry) => entry.id === controller.device.id);
+  if (!hostRow || Date.parse(hostRow.lastSeenAt) <= enrolledAt + 5000) {
+    throw new Error("Device list polling did not refresh the polling device heartbeat.");
+  }
+  if (!controllerRowAfterHeartbeat ||
+      Date.parse(controllerRowAfterHeartbeat.lastSeenAt) > enrolledAt + 2000) {
+    throw new Error("The polling device heartbeat updated an unrelated device.");
   }
 
-  const accountChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const accountResource = `${hostId.replaceAll("-", "")}|${controllerFingerprint}`;
-  const accountSession = await request("/api/sessions", "POST", {
+  const viewOnlyChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  const viewOnlyResource = `${hostId.replaceAll("-", "")}|${controllerFingerprint}`;
+  const viewOnlySession = await request("/api/sessions", "POST", {
     hostDeviceId: hostId,
     controllerFingerprint,
-    challengeId: accountChallenge.id,
+    challengeId: viewOnlyChallenge.id,
     signature: signProof(
       controller.identity,
       "session-request",
-      accountChallenge,
-      accountResource,
+      viewOnlyChallenge,
+      viewOnlyResource,
     ),
   }, login.accessToken, 202);
+  if (viewOnlySession.status !== "Approved") {
+    throw new Error("A same-account view-only session was not approved automatically.");
+  }
+  const afterSession = await request("/api/devices", "GET", undefined, login.accessToken);
+  const sessionHostRow = afterSession.find((entry) => entry.id === hostId);
+  const sessionControllerRow = afterSession.find((entry) => entry.id === controller.device.id);
+  if (!sessionHostRow || !sessionControllerRow ||
+      Date.parse(sessionHostRow.lastSeenAt) <= enrolledAt + 5000 ||
+      Date.parse(sessionControllerRow.lastSeenAt) <= enrolledAt + 5000) {
+    throw new Error("Creating a session did not refresh the presence of both participants.");
+  }
   const pendingSessions = await request(
     `/api/sessions/pending?fingerprint=${hostFingerprint}`,
     "GET",
     undefined,
     login.accessToken,
   );
-  if (!pendingSessions.some((entry) => entry.id === accountSession.id)) {
-    throw new Error("The Host did not receive the account session request.");
-  }
-  const approveChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const approveResource =
-    `${accountSession.id.replaceAll("-", "")}|approve|${hostFingerprint}`;
-  const approvedAccountSession = await request(
-    `/api/sessions/${accountSession.id}/decision?fingerprint=${hostFingerprint}`,
-    "POST",
-    {
-      approved: true,
-      challengeId: approveChallenge.id,
-      signature: signProof(host.identity, "session-decision", approveChallenge, approveResource),
-    },
-    login.accessToken,
-  );
-  if (approvedAccountSession.status !== "Approved") {
-    throw new Error("The Host could not approve an account session.");
-  }
-  const accountEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const accountEndResource =
-    `${accountSession.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
-  await request(
-    `/api/sessions/${accountSession.id}/end?fingerprint=${controllerFingerprint}`,
-    "POST",
-    {
-      role: "controller",
-      challengeId: accountEndChallenge.id,
-      signature: signProof(
-        controller.identity,
-        "session-end",
-        accountEndChallenge,
-        accountEndResource,
-      ),
-    },
-    login.accessToken,
-  );
-
-  const trustedControllerPath =
-    `/api/trusted-controllers?fingerprint=${hostFingerprint}`;
-  const initialTrustedControllers = await request(
-    trustedControllerPath,
-    "GET",
-    undefined,
-    login.accessToken,
-  );
-  if (initialTrustedControllers.length !== 0) {
-    throw new Error("A Controller was trusted without Host consent.");
-  }
-
-  const trustRequestChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const trustRequestResource = `${hostId.replaceAll("-", "")}|${controllerFingerprint}`;
-  const trustRequest = await request("/api/sessions", "POST", {
-    hostDeviceId: hostId,
-    controllerFingerprint,
-    challengeId: trustRequestChallenge.id,
-    signature: signProof(
-      controller.identity,
-      "session-request",
-      trustRequestChallenge,
-      trustRequestResource,
-    ),
-  }, login.accessToken, 202);
-  const trustApproveChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const trustApproveResource =
-    `${trustRequest.id.replaceAll("-", "")}|approve|${hostFingerprint}|trust:1`;
-  const trustedDecision = await request(
-    `/api/sessions/${trustRequest.id}/decision?fingerprint=${hostFingerprint}`,
-    "POST",
-    {
-      approved: true,
-      trustController: true,
-      challengeId: trustApproveChallenge.id,
-      signature: signProof(
-        host.identity,
-        "session-decision",
-        trustApproveChallenge,
-        trustApproveResource,
-      ),
-    },
-    login.accessToken,
-  );
-  if (trustedDecision.status !== "Approved") {
-    throw new Error("The Host could not approve and trust a Controller.");
-  }
-
-  const grantedControllers = await request(
-    trustedControllerPath,
-    "GET",
-    undefined,
-    login.accessToken,
-  );
-  if (!grantedControllers.some((entry) => entry.controllerFingerprint === controllerFingerprint)) {
-    throw new Error("The Host-approved Controller trust was not persisted.");
-  }
-  const trustSessionEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const trustSessionEndResource =
-    `${trustRequest.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
-  await request(
-    `/api/sessions/${trustRequest.id}/end?fingerprint=${controllerFingerprint}`,
-    "POST",
-    {
-      role: "controller",
-      challengeId: trustSessionEndChallenge.id,
-      signature: signProof(
-        controller.identity,
-        "session-end",
-        trustSessionEndChallenge,
-        trustSessionEndResource,
-      ),
-    },
-    login.accessToken,
-  );
-
-  const trustedRequestChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const trustedRequest = await request("/api/sessions", "POST", {
-    hostDeviceId: hostId,
-    controllerFingerprint,
-    challengeId: trustedRequestChallenge.id,
-    signature: signProof(
-      controller.identity,
-      "session-request",
-      trustedRequestChallenge,
-      trustRequestResource,
-    ),
-  }, login.accessToken, 202);
-  if (trustedRequest.status !== "Approved") {
-    throw new Error("A trusted Controller did not receive automatic session approval.");
+  if (pendingSessions.length !== 0) {
+    throw new Error("A same-account session was left pending for Host approval.");
   }
   const trustedActiveSessions = await request(
     `/api/sessions/trusted-active?fingerprint=${hostFingerprint}`,
@@ -449,9 +647,40 @@ async function run() {
     undefined,
     login.accessToken,
   );
-  if (!trustedActiveSessions.some((entry) => entry.id === trustedRequest.id)) {
-    throw new Error("The Host could not discover an auto-approved trusted session.");
+  const viewOnlyEntry = trustedActiveSessions.find((entry) => entry.id === viewOnlySession.id);
+  if (!viewOnlyEntry) {
+    throw new Error("The Host could not discover the auto-approved same-account session.");
   }
+  if (viewOnlyEntry.fullAccess !== false) {
+    throw new Error("A view-only session was marked for automatic full control.");
+  }
+  const activeAccountSessions = await request(
+    `/api/sessions/active?fingerprint=${hostFingerprint}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  if (activeAccountSessions.some((entry) => entry.id === viewOnlySession.id)) {
+    throw new Error("A same-account session leaked into the Remote Support active list.");
+  }
+  const viewOnlyEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  const viewOnlyEndResource =
+    `${viewOnlySession.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
+  await request(
+    `/api/sessions/${viewOnlySession.id}/end?fingerprint=${controllerFingerprint}`,
+    "POST",
+    {
+      role: "controller",
+      challengeId: viewOnlyEndChallenge.id,
+      signature: signProof(
+        controller.identity,
+        "session-end",
+        viewOnlyEndChallenge,
+        viewOnlyEndResource,
+      ),
+    },
+    login.accessToken,
+  );
 
   const fullAccessBadChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
   await request("/api/sessions", "POST", {
@@ -463,7 +692,7 @@ async function run() {
       controller.identity,
       "session-request",
       fullAccessBadChallenge,
-      trustRequestResource,
+      viewOnlyResource,
     ),
   }, login.accessToken, 401);
 
@@ -477,193 +706,300 @@ async function run() {
       controller.identity,
       "session-request",
       fullAccessChallenge,
-      `${trustRequestResource}|full:1`,
+      `${viewOnlyResource}|full:1`,
     ),
   }, login.accessToken, 202);
-  if (fullAccessRequest.status !== "Pending") {
-    throw new Error("A trusted Controller full-access request skipped Host approval.");
+  if (fullAccessRequest.status !== "Approved") {
+    throw new Error("A same-account full-control session was not approved automatically.");
   }
-  const fullAccessPending = await request(
-    `/api/sessions/pending?fingerprint=${hostFingerprint}`,
+  const fullAccessActive = await request(
+    `/api/sessions/trusted-active?fingerprint=${hostFingerprint}`,
     "GET",
     undefined,
     login.accessToken,
   );
-  const fullAccessEntry = fullAccessPending.find((entry) => entry.id === fullAccessRequest.id);
-  if (!fullAccessEntry || fullAccessEntry.fullAccessRequested !== true) {
-    throw new Error("The Host pending list did not expose the full-access request.");
+  const fullAccessEntry = fullAccessActive.find((entry) => entry.id === fullAccessRequest.id);
+  if (!fullAccessEntry) {
+    throw new Error("The Host could not discover the same-account full-control session.");
   }
-  const fullAccessCancelChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const fullAccessCancelResource =
-    `${fullAccessRequest.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
-  await request(
-    `/api/sessions/${fullAccessRequest.id}/end?fingerprint=${controllerFingerprint}`,
-    "POST",
-    {
-      role: "controller",
-      challengeId: fullAccessCancelChallenge.id,
-      signature: signProof(
-        controller.identity,
-        "session-end",
-        fullAccessCancelChallenge,
-        fullAccessCancelResource,
-      ),
-    },
-    login.accessToken,
-  );
-
-  const revokeChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const revokeResource = `${hostFingerprint}|${controllerFingerprint}`;
-  await request(
-    `/api/trusted-controllers/revoke?fingerprint=${hostFingerprint}`,
-    "POST",
-    {
-      controllerFingerprint,
-      challengeId: revokeChallenge.id,
-      signature: signProof(
-        host.identity,
-        "trusted-controller-revoke",
-        revokeChallenge,
-        revokeResource,
-      ),
-    },
-    login.accessToken,
-    204,
-  );
-  const revokedSession = await request(
-    `/api/sessions/${trustedRequest.id}`,
-    "GET",
-    undefined,
-    login.accessToken,
-  );
-  if (revokedSession.status !== "Ended") {
-    throw new Error("Revoking a Controller did not end its active session.");
+  if (fullAccessEntry.fullAccess !== true) {
+    throw new Error("The Host did not receive the automatic full-control state.");
   }
-  const revokedControllers = await request(
-    trustedControllerPath,
-    "GET",
-    undefined,
-    login.accessToken,
-  );
-  if (revokedControllers.length !== 0) {
-    throw new Error("The revoked Controller remained in the trust list.");
-  }
-
-  const postRevocationChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const postRevocationRequest = await request("/api/sessions", "POST", {
+  // Same-account direct access: reconnecting from the same Controller replaces
+  // its previous Approved session instead of returning 409, so one-click
+  // connect keeps working after a retry or app restart.
+  const reconnectChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  const reconnectRequest = await request("/api/sessions", "POST", {
     hostDeviceId: hostId,
     controllerFingerprint,
-    challengeId: postRevocationChallenge.id,
+    challengeId: reconnectChallenge.id,
     signature: signProof(
       controller.identity,
       "session-request",
-      postRevocationChallenge,
-      trustRequestResource,
+      reconnectChallenge,
+      viewOnlyResource,
     ),
   }, login.accessToken, 202);
-  if (postRevocationRequest.status !== "Pending") {
-    throw new Error("A revoked Controller still received automatic session approval.");
+  if (reconnectRequest.status !== "Approved" || reconnectRequest.id === fullAccessRequest.id) {
+    throw new Error("A same-controller reconnect did not create a fresh Approved session.");
   }
-  const windowTrustApproveChallenge = await request(
-    "/api/challenges",
-    "POST",
-    undefined,
-    login.accessToken,
-  );
-  const windowTrustApproveResource =
-    `${postRevocationRequest.id.replaceAll("-", "")}|approve|${hostFingerprint}`;
-  const windowTrustApproved = await request(
-    `/api/sessions/${postRevocationRequest.id}/decision?fingerprint=${hostFingerprint}`,
-    "POST",
-    {
-      approved: true,
-      challengeId: windowTrustApproveChallenge.id,
-      signature: signProof(
-        host.identity,
-        "session-decision",
-        windowTrustApproveChallenge,
-        windowTrustApproveResource,
-      ),
-    },
-    login.accessToken,
-  );
-  if (windowTrustApproved.status !== "Approved") {
-    throw new Error("The Host could not approve the session used for window trust.");
-  }
-  const windowTrustChallenge = await request(
-    "/api/challenges",
-    "POST",
-    undefined,
-    login.accessToken,
-  );
-  const windowTrustResource =
-    `${postRevocationRequest.id.replaceAll("-", "")}|trust|${hostFingerprint}`;
-  const windowTrustedController = await request(
-    `/api/sessions/${postRevocationRequest.id}/trust?fingerprint=${hostFingerprint}`,
-    "POST",
-    {
-      challengeId: windowTrustChallenge.id,
-      signature: signProof(
-        host.identity,
-        "session-trust",
-        windowTrustChallenge,
-        windowTrustResource,
-      ),
-    },
-    login.accessToken,
-  );
-  if (windowTrustedController.controllerFingerprint !== controllerFingerprint) {
-    throw new Error("Window trust returned the wrong Controller.");
-  }
-  const windowTrustList = await request(
-    trustedControllerPath,
+  const replacedSession = await request(
+    `/api/sessions/${fullAccessRequest.id}`,
     "GET",
     undefined,
     login.accessToken,
   );
-  if (!windowTrustList.some((entry) => entry.controllerFingerprint === controllerFingerprint)) {
-    throw new Error("Trusting a Controller from an active session was not persisted.");
+  if (replacedSession.status !== "Ended") {
+    throw new Error("The previous same-controller session was not ended on reconnect.");
   }
-  const postRevocationCancelChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
-  const postRevocationCancelResource =
-    `${postRevocationRequest.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
-  await request(
-    `/api/sessions/${postRevocationRequest.id}/end?fingerprint=${controllerFingerprint}`,
-    "POST",
-    {
-      role: "controller",
-      challengeId: postRevocationCancelChallenge.id,
-      signature: signProof(
-        controller.identity,
-        "session-end",
-        postRevocationCancelChallenge,
-        postRevocationCancelResource,
-      ),
-    },
-    login.accessToken,
-  );
-  const windowTrustRevokeChallenge = await request(
-    "/api/challenges",
-    "POST",
+  const reconnectedActive = await request(
+    `/api/sessions/trusted-active?fingerprint=${hostFingerprint}`,
+    "GET",
     undefined,
     login.accessToken,
   );
+  if (reconnectedActive.some((entry) => entry.id === fullAccessRequest.id)) {
+    throw new Error("The replaced session was still offered to the Host.");
+  }
+  const reconnectedEntry = reconnectedActive.find((entry) => entry.id === reconnectRequest.id);
+  if (!reconnectedEntry || reconnectedEntry.fullAccess !== false) {
+    throw new Error("The reconnected view-only session was not offered to the Host.");
+  }
+
+  // A different Controller still cannot interrupt an active same-account session.
+  const otherController = await enrollDevice("Smoke Test Other Controller", login.accessToken);
+  const otherFingerprint = otherController.device.fingerprint;
+  const otherChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  await request("/api/sessions", "POST", {
+    hostDeviceId: hostId,
+    controllerFingerprint: otherFingerprint,
+    challengeId: otherChallenge.id,
+    signature: signProof(
+      otherController.identity,
+      "session-request",
+      otherChallenge,
+      `${hostId.replaceAll("-", "")}|${otherFingerprint}`,
+    ),
+  }, login.accessToken, 409);
+
+  const reconnectEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  const reconnectEndResource =
+    `${reconnectRequest.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
   await request(
-    `/api/trusted-controllers/revoke?fingerprint=${hostFingerprint}`,
+    `/api/sessions/${reconnectRequest.id}/end?fingerprint=${controllerFingerprint}`,
     "POST",
     {
-      controllerFingerprint,
-      challengeId: windowTrustRevokeChallenge.id,
+      role: "controller",
+      challengeId: reconnectEndChallenge.id,
       signature: signProof(
-        host.identity,
-        "trusted-controller-revoke",
-        windowTrustRevokeChallenge,
-        revokeResource,
+        controller.identity,
+        "session-end",
+        reconnectEndChallenge,
+        reconnectEndResource,
       ),
     },
     login.accessToken,
-    204,
   );
+
+  // Self-session reconnect (this PC reconnecting to itself) follows the same
+  // replace-on-reconnect rule instead of getting stuck behind its old session.
+  async function requestSelfSession() {
+    const challenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+    return request("/api/sessions", "POST", {
+      hostDeviceId: hostId,
+      controllerFingerprint: hostFingerprint,
+      selfSession: true,
+      challengeId: challenge.id,
+      signature: signProof(
+        host.identity,
+        "session-request",
+        challenge,
+        `${hostId.replaceAll("-", "")}|${hostFingerprint}`,
+      ),
+    }, login.accessToken, 202);
+  }
+  const firstSelfSession = await requestSelfSession();
+  if (firstSelfSession.status !== "Approved") {
+    throw new Error("A self-session was not approved automatically.");
+  }
+  const secondSelfSession = await requestSelfSession();
+  if (secondSelfSession.status !== "Approved" || secondSelfSession.id === firstSelfSession.id) {
+    throw new Error("A same-PC reconnect did not create a fresh Approved self-session.");
+  }
+  const replacedSelfSession = await request(
+    `/api/sessions/${firstSelfSession.id}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  if (replacedSelfSession.status !== "Ended") {
+    throw new Error("The previous self-session was not ended on reconnect.");
+  }
+  const selfEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  await request(
+    `/api/sessions/${secondSelfSession.id}/end?fingerprint=${hostFingerprint}`,
+    "POST",
+    {
+      role: "controller",
+      challengeId: selfEndChallenge.id,
+      signature: signProof(
+        host.identity,
+        "session-end",
+        selfEndChallenge,
+        `${secondSelfSession.id.replaceAll("-", "")}|controller|${hostFingerprint}`,
+      ),
+    },
+    login.accessToken,
+  );
+
+  // Transfer-only sessions let File Transfer start from the dashboard without
+  // opening a view session first: they are auto-approved, never grant control,
+  // are discoverable by the Host, reject screen sockets, and carry /data.
+  const transferFullAccessChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  await request("/api/sessions", "POST", {
+    hostDeviceId: hostId,
+    controllerFingerprint,
+    fullAccess: true,
+    transferOnly: true,
+    challengeId: transferFullAccessChallenge.id,
+    signature: signProof(
+      controller.identity,
+      "session-request",
+      transferFullAccessChallenge,
+      `${viewOnlyResource}|full:1`,
+    ),
+  }, login.accessToken, 400);
+
+  const transferBadSignatureChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  await request("/api/sessions", "POST", {
+    hostDeviceId: hostId,
+    controllerFingerprint,
+    transferOnly: true,
+    challengeId: transferBadSignatureChallenge.id,
+    signature: signProof(
+      controller.identity,
+      "session-request",
+      transferBadSignatureChallenge,
+      viewOnlyResource,
+    ),
+  }, login.accessToken, 401);
+
+  const transferChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  const transferSession = await request("/api/sessions", "POST", {
+    hostDeviceId: hostId,
+    controllerFingerprint,
+    transferOnly: true,
+    challengeId: transferChallenge.id,
+    signature: signProof(
+      controller.identity,
+      "session-request",
+      transferChallenge,
+      `${viewOnlyResource}|transfer:1`,
+    ),
+  }, login.accessToken, 202);
+  if (transferSession.status !== "Approved" || transferSession.transferOnly !== true) {
+    throw new Error("A transfer-only session was not auto-approved as transfer-only.");
+  }
+  const fetchedTransferSession = await request(
+    `/api/sessions/${transferSession.id}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  if (fetchedTransferSession.transferOnly !== true) {
+    throw new Error("The transfer-only flag was not returned by session status.");
+  }
+  const transferTrustedActive = await request(
+    `/api/sessions/trusted-active?fingerprint=${hostFingerprint}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  const transferEntry = transferTrustedActive.find((entry) => entry.id === transferSession.id);
+  if (!transferEntry) {
+    throw new Error("The Host could not discover the transfer-only session.");
+  }
+  if (transferEntry.fullAccess !== false || transferEntry.transferOnly !== true) {
+    throw new Error("The transfer-only session was offered with control or without its transfer flag.");
+  }
+  const transferScreenActive = await request(
+    `/api/sessions/active?fingerprint=${hostFingerprint}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  if (transferScreenActive.some((entry) => entry.id === transferSession.id || entry.transferOnly)) {
+    throw new Error("The transfer-only session appeared in the screen-sharing active list.");
+  }
+
+  const transferSocketUrl = async (endpoint, role, identity, purpose) => {
+    const challenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+    const fingerprint = identity.fingerprint;
+    const signature = signProof(
+      identity,
+      purpose,
+      challenge,
+      `${transferSession.id.replaceAll("-", "")}|${role}|${fingerprint}`,
+    );
+    return `/api/sessions/${transferSession.id}/${endpoint}?role=${role}&fingerprint=${fingerprint}` +
+      `&challengeId=${challenge.id}&signature=${encodeURIComponent(signature)}`;
+  };
+  let transferScreenRejected = false;
+  try {
+    const rejectedScreen = await openLocalWebSocket(
+      await transferSocketUrl("screen", "host", host.identity, "screen-connect"),
+      login.accessToken,
+    );
+    rejectedScreen.close();
+  } catch (error) {
+    transferScreenRejected = String(error?.message ?? error).includes("400");
+  }
+  if (!transferScreenRejected) {
+    throw new Error("A transfer-only session accepted a screen socket.");
+  }
+
+  let transferHostSocket;
+  let transferControllerSocket;
+  try {
+    transferHostSocket = await openLocalWebSocket(
+      await transferSocketUrl("data", "host", host.identity, "data-connect"),
+      login.accessToken,
+    );
+    transferControllerSocket = await openLocalWebSocket(
+      await transferSocketUrl("data", "controller", controller.identity, "data-connect"),
+      login.accessToken,
+    );
+    await exerciseDataChannel(transferHostSocket, transferControllerSocket, "Transfer-only session");
+  } finally {
+    transferControllerSocket?.close();
+    transferHostSocket?.close();
+  }
+  const transferEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+  await request(
+    `/api/sessions/${transferSession.id}/end?fingerprint=${controllerFingerprint}`,
+    "POST",
+    {
+      role: "controller",
+      challengeId: transferEndChallenge.id,
+      signature: signProof(
+        controller.identity,
+        "session-end",
+        transferEndChallenge,
+        `${transferSession.id.replaceAll("-", "")}|controller|${controllerFingerprint}`,
+      ),
+    },
+    login.accessToken,
+  );
+  const endedTransferSession = await request(
+    `/api/sessions/${transferSession.id}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  if (endedTransferSession.status !== "Ended") {
+    throw new Error("The transfer-only session did not end.");
+  }
+  console.log("PASS transfer-only session flow");
 
   const supportChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
   const supportResource =
@@ -712,6 +1048,19 @@ async function run() {
   if (session.status !== "Approved") {
     throw new Error("The valid temporary code did not authorize the support session.");
   }
+  const accountSupportActive = await request(
+    `/api/sessions/active?fingerprint=${hostFingerprint}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  const accountSupportEntry = accountSupportActive.find((entry) => entry.id === session.id);
+  if (!accountSupportEntry) {
+    throw new Error("The Host did not discover the same-account support session.");
+  }
+  if (accountSupportEntry.fullAccess !== true) {
+    throw new Error("A same-account support session was not marked for automatic full control.");
+  }
 
   const screenUrl = async (role, identity) => {
     const challenge = await request("/api/challenges", "POST", undefined, login.accessToken);
@@ -725,9 +1074,50 @@ async function run() {
     return `/api/sessions/${session.id}/screen?role=${role}&fingerprint=${fingerprint}` +
       `&challengeId=${challenge.id}&signature=${encodeURIComponent(signature)}`;
   };
+  const dataUrl = async (role, identity) => {
+    const challenge = await request("/api/challenges", "POST", undefined, login.accessToken);
+    const fingerprint = identity.fingerprint;
+    const signature = signProof(
+      identity,
+      "data-connect",
+      challenge,
+      `${session.id.replaceAll("-", "")}|${role}|${fingerprint}`,
+    );
+    return `/api/sessions/${session.id}/data?role=${role}&fingerprint=${fingerprint}` +
+      `&challengeId=${challenge.id}&signature=${encodeURIComponent(signature)}`;
+  };
 
   let hostSocket;
   let controllerSocket;
+  let dataHostSocket;
+  let dataControllerSocket;
+  await exerciseDirectEndpoint({
+    session,
+    host,
+    controller,
+    token: login.accessToken,
+    label: "Account support session",
+  });
+
+  // A Host opens the relay as a fallback while it advertises a direct listener.
+  // Closing that pending relay before a Controller pairs must not end the session.
+  const pendingHostSocket = await openLocalWebSocket(
+    await screenUrl("host", host.identity),
+    login.accessToken,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  pendingHostSocket.close();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const sessionAfterPendingClose = await request(
+    `/api/sessions/${session.id}`,
+    "GET",
+    undefined,
+    login.accessToken,
+  );
+  if (sessionAfterPendingClose.status !== "Approved") {
+    throw new Error("Closing an unpaired relay fallback ended the approved session.");
+  }
+
   try {
     hostSocket = await openLocalWebSocket(
       await screenUrl("host", host.identity),
@@ -737,28 +1127,14 @@ async function run() {
       await screenUrl("controller", controller.identity),
       login.accessToken,
     );
-    await expectControlState(hostSocket, false, "Account session initial Host state");
-    await expectControlState(controllerSocket, false, "Account session initial Controller state");
-    const earlyInput = Buffer.from(JSON.stringify({
-      type: "input",
-      kind: "mouse-button",
-      button: "left",
-      down: true,
-      x: 0.1,
-      y: 0.1,
-    }));
-    controllerSocket.sendFrame(0x1, earlyInput);
-    await expectNoFrame(hostSocket, 400, "Account session view-only input");
+    await expectControlState(hostSocket, true, "Account support initial Host state");
+    await expectControlState(controllerSocket, true, "Account support initial Controller state");
     const frame = Buffer.from("screen-frame-smoke-test");
     hostSocket.sendFrame(0x2, frame);
     const relayed = await controllerSocket.receiveFrame();
     if (relayed.opcode !== 0x2 || !relayed.payload.equals(frame)) {
       throw new Error("The approved session did not relay the screen frame.");
     }
-
-    hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":true}'));
-    await expectControlState(hostSocket, true, "Account session Host control acknowledgement");
-    await expectControlState(controllerSocket, true, "Account session Controller control state");
 
     const input = Buffer.from(JSON.stringify({
       type: "input",
@@ -769,15 +1145,43 @@ async function run() {
     controllerSocket.sendFrame(0x1, input);
     const forwardedInput = await hostSocket.receiveFrame();
     if (forwardedInput.opcode !== 0x1 || !forwardedInput.payload.equals(input)) {
-      throw new Error("The Controller input was not relayed to the Host after control was enabled.");
+      throw new Error("Same-account support input was not relayed before any Host control message.");
     }
+    await exerciseP0Relay(hostSocket, controllerSocket, "Account support session");
 
     hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":false}'));
-    await expectControlState(hostSocket, false, "Account session Host control revocation");
-    await expectControlState(controllerSocket, false, "Account session Controller revocation");
+    await expectControlState(hostSocket, false, "Account support Host control revocation");
+    await expectControlState(controllerSocket, false, "Account support Controller revocation");
     controllerSocket.sendFrame(0x1, input);
-    await expectNoFrame(hostSocket, 400, "Account session revoked control");
+    await expectNoFrame(hostSocket, 400, "Account support revoked control");
+    hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":true}'));
+    await expectControlState(hostSocket, true, "Account support Host control re-enable");
+    await expectControlState(controllerSocket, true, "Account support Controller control re-enable");
+    const keyInput = Buffer.from(JSON.stringify({
+      type: "input",
+      kind: "key",
+      vk: 66,
+      down: true,
+      extended: false,
+    }));
+    controllerSocket.sendFrame(0x1, keyInput);
+    const reenabledInput = await hostSocket.receiveFrame();
+    if (reenabledInput.opcode !== 0x1 || !reenabledInput.payload.equals(keyInput)) {
+      throw new Error("Same-account support input was not relayed after control was re-enabled.");
+    }
+
+    dataHostSocket = await openLocalWebSocket(
+      await dataUrl("host", host.identity),
+      login.accessToken,
+    );
+    dataControllerSocket = await openLocalWebSocket(
+      await dataUrl("controller", controller.identity),
+      login.accessToken,
+    );
+    await exerciseDataChannel(dataHostSocket, dataControllerSocket, "Account support session");
   } finally {
+    dataControllerSocket?.close();
+    dataHostSocket?.close();
     controllerSocket?.close();
     hostSocket?.close();
   }
@@ -799,6 +1203,11 @@ async function run() {
   if (endedSession.status !== "Ended") {
     throw new Error("The Host did not end the support session.");
   }
+  await exerciseClearedDirectEndpoint({
+    session,
+    controller,
+    token: login.accessToken,
+  });
   const supportAfterSession = await request(
     `/api/devices/${hostId}/support?fingerprint=${hostFingerprint}`,
     "GET",
@@ -890,6 +1299,16 @@ async function run() {
     if (session.status !== "Approved") {
       throw new Error("Guest support code did not authorize a session.");
     }
+    const guestSupportActive = await request(
+      `${apiPrefix}/sessions/active?fingerprint=${hostFingerprint}`,
+    );
+    const guestSupportEntry = guestSupportActive.find((entry) => entry.id === session.id);
+    if (!guestSupportEntry) {
+      throw new Error("The guest Host did not discover the guest support session.");
+    }
+    if (guestSupportEntry.fullAccess !== false) {
+      throw new Error("Guest support must keep manual Host-granted control.");
+    }
 
     async function guestScreenUrl(role, identity) {
       const challenge = await request(`${apiPrefix}/challenges`, "POST");
@@ -903,9 +1322,32 @@ async function run() {
       return `${apiPrefix}/sessions/${session.id}/screen?role=${role}&fingerprint=${fingerprint}` +
         `&challengeId=${challenge.id}&signature=${encodeURIComponent(signature)}`;
     }
+    async function guestDataUrl(role, identity) {
+      const challenge = await request(`${apiPrefix}/challenges`, "POST");
+      const fingerprint = identity.fingerprint;
+      const signature = signProof(
+        identity,
+        "data-connect",
+        challenge,
+        `${session.id.replaceAll("-", "")}|${role}|${fingerprint}`,
+      );
+      return `${apiPrefix}/sessions/${session.id}/data?role=${role}&fingerprint=${fingerprint}` +
+        `&challengeId=${challenge.id}&signature=${encodeURIComponent(signature)}`;
+    }
+
+    await exerciseDirectEndpoint({
+      session,
+      host,
+      controller,
+      token: undefined,
+      apiPrefix,
+      label: "Guest support session",
+    });
 
     let hostSocket;
     let controllerSocket;
+    let dataHostSocket;
+    let dataControllerSocket;
     try {
       hostSocket = await openLocalWebSocket(
         await guestScreenUrl("host", host.identity),
@@ -937,11 +1379,22 @@ async function run() {
       if (forwardedInput.opcode !== 0x1 || !forwardedInput.payload.equals(input)) {
         throw new Error("Guest Controller input was not relayed to the Host.");
       }
+      await exerciseP0Relay(hostSocket, controllerSocket, "Guest session");
 
       hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":false}'));
       await expectControlState(hostSocket, false, "Guest session Host control revocation");
       await expectControlState(controllerSocket, false, "Guest session Controller revocation");
+
+      dataHostSocket = await openLocalWebSocket(
+        await guestDataUrl("host", host.identity),
+      );
+      dataControllerSocket = await openLocalWebSocket(
+        await guestDataUrl("controller", controller.identity),
+      );
+      await exerciseDataChannel(dataHostSocket, dataControllerSocket, "Guest session");
     } finally {
+      dataControllerSocket?.close();
+      dataHostSocket?.close();
       controllerSocket?.close();
       hostSocket?.close();
     }
@@ -958,6 +1411,12 @@ async function run() {
     if (endedSession.status !== "Ended") {
       throw new Error("Guest Host did not end the support session.");
     }
+    await exerciseClearedDirectEndpoint({
+      session,
+      controller,
+      token: undefined,
+      apiPrefix,
+    });
     const supportAfterSession = await request(
       `${apiPrefix}/devices/${hostId}/support?fingerprint=${hostFingerprint}`,
     );
@@ -967,10 +1426,10 @@ async function run() {
   }
 
   await testGuestSupport();
-  console.log("PASS: email account flow with refresh-token rotation, guest login-free support, Google OAuth configuration status, signed device enrollment, trusted-controller approval/revocation, full-access Host approval request, code authorization, screen-frame relay, Host-granted input control, session end, and code invalidation/refresh.");
+  console.log("PASS: email account flow with refresh-token rotation, automatic same-account session approval, automatic full-control state for same-account support, view-only full-access marking, guest login-free support with manual control, Google OAuth configuration status, signed device enrollment, presence heartbeat and session participant presence refresh, code authorization, screen-frame relay, P0 protocol/feedback/probe/input-rate relay for same-account and guest sessions, file-transfer data relay including chunk acknowledgements, clipboard batches, and data-channel keepalive for same-account and guest sessions, session end, and code invalidation/refresh.");
 }
 
 run().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  console.error(error instanceof Error ? error.stack ?? error.message : String(error));
   process.exitCode = 1;
 }).finally(() => agent.destroy());

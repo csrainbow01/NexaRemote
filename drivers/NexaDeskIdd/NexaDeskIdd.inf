@@ -1,0 +1,72 @@
+;
+; NexaDeskIdd.inf - NexaDesk Virtual Display Adapter (UMDF2 + IddCx)
+;
+
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGuid={4D36E968-E325-11CE-BFC1-08002BE10318}
+ClassVer=2.0
+Provider=%ManufacturerName%
+CatalogFile=NexaDeskIdd.cat
+DriverVer=12/19/2026,1.1.0.0
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=Standard,$ARCH$
+
+[Standard.$ARCH$]
+%DeviceName%=NexaDeskIdd_Install, Root\NexaDeskIdd
+%DeviceName%=NexaDeskIdd_Install, NexaDeskIdd
+
+[NexaDeskIdd_Install.NT]
+CopyFiles=UMDriverCopy
+FeatureScore=F9
+
+[NexaDeskIdd_Install.NT.HW]
+AddReg=NexaDeskIdd_HW_AddReg
+
+[NexaDeskIdd_HW_AddReg]
+HKR,,"UpperFilters",0x00010008,"IndirectKmd"
+HKR,"WUDF","DeviceGroupId",0x00000000,"NexaDeskIddGroup"
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;LS)(A;;GRGW;;;IU)"
+
+[NexaDeskIdd_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[NexaDeskIdd_Install.NT.Wdf]
+UmdfService=NexaDeskIdd,NexaDeskIdd_Install_Wdf
+UmdfServiceOrder=NexaDeskIdd
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfHostProcessSharing=ProcessSharingDisabled
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+
+[NexaDeskIdd_Install_Wdf]
+UmdfLibraryVersion=2.25.0
+ServiceBinary=%12%\UMDF\NexaDeskIdd.dll
+UmdfExtensions=IddCx0102
+
+[WUDFRD_ServiceInstall]
+DisplayName=%WudfRdDisplayName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\WUDFRd.sys
+
+[DestinationDirs]
+UMDriverCopy=12,UMDF
+
+[UMDriverCopy]
+NexaDeskIdd.dll
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+NexaDeskIdd.dll=1
+
+[Strings]
+ManufacturerName="NexaDesk"
+DiskName="NexaDesk Virtual Display Installation Disk"
+WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
+DeviceName="NexaDesk Virtual Display Adapter"
