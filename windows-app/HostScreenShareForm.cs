@@ -1,9 +1,14 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
 using NexaRemote.Windows.Shared;
 
 namespace NexaRemote.App;
 
 internal sealed class HostScreenShareForm : Form
 {
+    private const int PowerShutdownDelaySeconds = 10;
+    private static readonly TimeSpan PowerCommandTimeout = TimeSpan.FromSeconds(8);
     private readonly Label shareStatus;
     private readonly Label controlStatus;
     private readonly Button controlButton;
@@ -18,6 +23,9 @@ internal sealed class HostScreenShareForm : Form
     private readonly bool startHidden;
     private readonly bool localSession;
     private readonly bool transferOnly;
+    private readonly bool allowPowerActions;
+    private readonly HashSet<string> processedPowerRequests = new(StringComparer.Ordinal);
+    private readonly Queue<string> processedPowerRequestOrder = new();
     private bool HideControlControls => autoControl || viewOnly || transferOnly;
     private HostShareConnection? connection;
     private SessionDataChannel? dataChannel;
@@ -29,6 +37,8 @@ internal sealed class HostScreenShareForm : Form
     private bool controlRequestPending;
     private bool trustRequestPending;
     private bool trustSaved;
+    private bool powerActionInProgress;
+    private RemotePowerAction? scheduledPowerAction;
     private NotifyIcon? controlTrayIcon;
     private ContextMenuStrip? controlTrayMenu;
     private ToolStripMenuItem? trustTrayItem;
@@ -46,7 +56,8 @@ internal sealed class HostScreenShareForm : Form
         bool viewOnly = false,
         bool startHidden = false,
         bool localSession = false,
-        bool transferOnly = false)
+        bool transferOnly = false,
+        bool allowPowerActions = false)
     {
         this.stop = stop;
         this.trustController = trustController;
@@ -55,6 +66,7 @@ internal sealed class HostScreenShareForm : Form
         this.startHidden = startHidden;
         this.localSession = localSession;
         this.transferOnly = transferOnly;
+        this.allowPowerActions = allowPowerActions && !transferOnly && !viewOnly && !localSession;
         Text = transferOnly ? "NexaDesk - File Transfer" : "NexaDesk - Screen Sharing";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -210,6 +222,7 @@ internal sealed class HostScreenShareForm : Form
         connection = shareConnection;
         connection.ControlStateChanged += HandleControlStateChanged;
         connection.StatusMessage += HandleStatusMessage;
+        connection.PowerRequested += HandlePowerRequested;
         controlButton.Enabled = !HideControlControls;
         if (connection.ControlEnabled)
         {
@@ -368,6 +381,7 @@ internal sealed class HostScreenShareForm : Form
             {
                 connection.ControlStateChanged -= HandleControlStateChanged;
                 connection.StatusMessage -= HandleStatusMessage;
+                connection.PowerRequested -= HandlePowerRequested;
                 connection = null;
             }
 
@@ -831,6 +845,304 @@ internal sealed class HostScreenShareForm : Form
         else
         {
             shareStatus.Text = "Stopping the session...";
+        }
+    }
+
+    private void HandlePowerRequested(string requestId, RemotePowerAction action)
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+        if (InvokeRequired)
+        {
+            if (IsHandleCreated)
+            {
+                try
+                {
+                    BeginInvoke(() => HandlePowerRequested(requestId, action));
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                {
+                }
+            }
+            return;
+        }
+
+        var shareConnection = connection;
+        if (shareConnection is null)
+        {
+            return;
+        }
+        if (!allowPowerActions || localSession || viewOnly || transferOnly)
+        {
+            _ = SendPowerResultSafeAsync(
+                shareConnection,
+                requestId,
+                action,
+                ok: false,
+                "Restart and Shut Down are only available for another PC registered on the same account.");
+            return;
+        }
+        if (!shareConnection.ControlEnabled)
+        {
+            _ = SendPowerResultSafeAsync(
+                shareConnection,
+                requestId,
+                action,
+                ok: false,
+                "Full control is not active for this session.");
+            return;
+        }
+        if (processedPowerRequests.Contains(requestId))
+        {
+            return;
+        }
+        if (powerActionInProgress || scheduledPowerAction is not null)
+        {
+            _ = SendPowerResultSafeAsync(
+                shareConnection,
+                requestId,
+                action,
+                ok: false,
+                "Another restart or shutdown is already scheduled for this PC.");
+            return;
+        }
+
+        processedPowerRequests.Add(requestId);
+        processedPowerRequestOrder.Enqueue(requestId);
+        while (processedPowerRequestOrder.Count > 32)
+        {
+            processedPowerRequests.Remove(processedPowerRequestOrder.Dequeue());
+        }
+        _ = ExecutePowerActionAsync(shareConnection, requestId, action);
+    }
+
+    private async Task ExecutePowerActionAsync(
+        HostShareConnection shareConnection,
+        string requestId,
+        RemotePowerAction action)
+    {
+        var label = action == RemotePowerAction.Restart ? "Restart" : "Shut Down";
+        var ok = false;
+        var message = string.Empty;
+        powerActionInProgress = true;
+        try
+        {
+            SetStatusSafe($"{label} requested by the Controller...");
+            try
+            {
+                var shutdownPath = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+                if (!File.Exists(shutdownPath))
+                {
+                    message = $"{label} failed: Windows shutdown.exe was not found.";
+                }
+                else
+                {
+                    var startInfo = new ProcessStartInfo
+                    {
+                        FileName = shutdownPath,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        WorkingDirectory = Environment.SystemDirectory,
+                    };
+                    startInfo.ArgumentList.Add(action == RemotePowerAction.Restart ? "/r" : "/s");
+                    startInfo.ArgumentList.Add("/t");
+                    startInfo.ArgumentList.Add(PowerShutdownDelaySeconds.ToString(CultureInfo.InvariantCulture));
+                    startInfo.ArgumentList.Add("/f");
+                    startInfo.ArgumentList.Add("/c");
+                    startInfo.ArgumentList.Add(action == RemotePowerAction.Restart
+                        ? "Restart requested through NexaDesk."
+                        : "Shut down requested through NexaDesk.");
+
+                    try
+                    {
+                        using var process = new Process { StartInfo = startInfo };
+                        if (!process.Start())
+                        {
+                            message = $"{label} failed: Windows did not start the shutdown command.";
+                        }
+                        else
+                        {
+                            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+                            var stderrTask = process.StandardError.ReadToEndAsync();
+                            var timedOut = false;
+                            using (var timeout = new CancellationTokenSource(PowerCommandTimeout))
+                            {
+                                try
+                                {
+                                    await process.WaitForExitAsync(timeout.Token);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    timedOut = !process.HasExited;
+                                }
+                            }
+
+                            if (timedOut)
+                            {
+                                ObserveShutdownOutput(stdoutTask);
+                                ObserveShutdownOutput(stderrTask);
+                                try
+                                {
+                                    if (!process.HasExited)
+                                    {
+                                        process.Kill(entireProcessTree: true);
+                                        using var killWait = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                                        await process.WaitForExitAsync(killWait.Token);
+                                    }
+                                }
+                                catch (Exception ex) when (
+                                    ex is InvalidOperationException or Win32Exception or NotSupportedException or
+                                        OperationCanceledException)
+                                {
+                                }
+                                message = $"{label} failed: the Windows shutdown command did not finish in time.";
+                            }
+                            else
+                            {
+                                var output = await WaitForShutdownOutputAsync(stdoutTask);
+                                var error = await WaitForShutdownOutputAsync(stderrTask);
+                                if (process.ExitCode == 0)
+                                {
+                                    ok = true;
+                                    scheduledPowerAction = action;
+                                    message = action == RemotePowerAction.Restart
+                                        ? $"Restart scheduled. The PC will restart in {PowerShutdownDelaySeconds} seconds."
+                                        : $"Shut Down scheduled. The PC will shut down in {PowerShutdownDelaySeconds} seconds.";
+                                }
+                                else
+                                {
+                                    message = $"{label} failed: {FormatShutdownError(process.ExitCode, output, error)}";
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (
+                        ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+                    {
+                        message = $"{label} failed: {ex.Message}";
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                ok = false;
+                message = $"{label} failed: {ex.Message}";
+            }
+        }
+        finally
+        {
+            powerActionInProgress = false;
+        }
+
+        message = RemotePowerProtocol.LimitMessage(message, ok);
+        SetStatusSafe(message);
+        try
+        {
+            if (controlTrayIcon is { Visible: true } trayIcon)
+            {
+                trayIcon.ShowBalloonTip(
+                    6000,
+                    ok ? $"{label} requested by Controller" : $"{label} request failed",
+                    message,
+                    ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+        }
+        await SendPowerResultSafeAsync(shareConnection, requestId, action, ok, message);
+    }
+
+    private void SetStatusSafe(string value)
+    {
+        try
+        {
+            SetStatus(value);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+        }
+    }
+
+    private static async Task<string> WaitForShutdownOutputAsync(Task<string> readTask)
+    {
+        try
+        {
+            return await readTask.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch (TimeoutException)
+        {
+            ObserveShutdownOutput(readTask);
+            return string.Empty;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            return string.Empty;
+        }
+    }
+
+    private static void ObserveShutdownOutput(Task<string> readTask)
+    {
+        _ = readTask.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private static string FormatShutdownError(int exitCode, string output, string error)
+    {
+        var lines = new List<string>();
+        foreach (var text in new[] { output, error })
+        {
+            foreach (var rawLine in (text ?? string.Empty).Split(
+                new[] { '\r', '\n' },
+                StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (line.Length > 0)
+                {
+                    lines.Add(line);
+                }
+            }
+        }
+
+        if (lines.Count == 0)
+        {
+            return $"Windows shutdown.exe exited with code {exitCode}.";
+        }
+
+        var details = string.Join(' ', lines);
+        if (details.Length > 220)
+        {
+            details = $"{details[..217]}...";
+        }
+        return $"Windows shutdown.exe exited with code {exitCode}: {details}";
+    }
+
+    private static async Task SendPowerResultSafeAsync(
+        HostShareConnection shareConnection,
+        string requestId,
+        RemotePowerAction action,
+        bool ok,
+        string message)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await shareConnection.SendPowerResultAsync(
+                requestId,
+                action,
+                ok,
+                message,
+                timeout.Token);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
         }
     }
 

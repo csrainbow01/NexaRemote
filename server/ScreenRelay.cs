@@ -10,6 +10,9 @@ internal sealed class ScreenRelay
     private const int MaximumControlBytes = 4 * 1024;
     private const int MaximumInputBytes = 8 * 1024;
     private const int MaximumScreenProtocolBytes = 1024;
+    private const int MaximumPowerRequestBytes = 512;
+    private const int MaximumPowerResultBytes = 2048;
+    private const int MaximumPowerMessageChars = 400;
     private const int MaximumDataTextBytes = 128 * 1024;
     private const int MaximumDataBinaryBytes = 512 * 1024;
     private const int BufferSize = 32 * 1024;
@@ -451,6 +454,17 @@ internal sealed class ScreenRelay
                 continue;
             }
 
+            if (messageType == "power-result")
+            {
+                if (!IsValidPowerResult(payload))
+                {
+                    throw new WebSocketException("The Host sent an invalid power result message.");
+                }
+
+                await SendTextAsync(controller, room.ControllerSendLock, payload, cancellationToken);
+                continue;
+            }
+
             if (messageType != "control")
             {
                 throw new WebSocketException("The Host sent an unsupported control message.");
@@ -535,6 +549,17 @@ internal sealed class ScreenRelay
 
             if (IsValidLatencyProbe(payload))
             {
+                await SendTextAsync(host, room.HostSendLock, payload, cancellationToken);
+                continue;
+            }
+
+            if (IsValidPowerRequest(payload))
+            {
+                if (!room.ControlEnabled)
+                {
+                    continue;
+                }
+
                 await SendTextAsync(host, room.HostSendLock, payload, cancellationToken);
                 continue;
             }
@@ -721,6 +746,97 @@ internal sealed class ScreenRelay
         {
             return false;
         }
+    }
+
+    private static bool IsValidPowerRequest(byte[] payload)
+    {
+        if (payload.Length > MaximumPowerRequestBytes)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("type", out var type) &&
+                type.ValueKind == JsonValueKind.String &&
+                type.GetString() == "power-request" &&
+                IsValidPowerRequestId(root) &&
+                TryReadPowerAction(root, out _);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidPowerResult(byte[] payload)
+    {
+        if (payload.Length > MaximumPowerResultBytes)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("type", out var type) ||
+                type.ValueKind != JsonValueKind.String ||
+                type.GetString() != "power-result" ||
+                !IsValidPowerRequestId(root) ||
+                !TryReadPowerAction(root, out _) ||
+                !root.TryGetProperty("ok", out var ok) ||
+                ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                !root.TryGetProperty("message", out var message) ||
+                message.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            var text = message.GetString();
+            return text is not null && text.Length <= MaximumPowerMessageChars;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidPowerRequestId(JsonElement root)
+    {
+        if (!root.TryGetProperty("requestId", out var requestId) ||
+            requestId.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var value = requestId.GetString();
+        return !string.IsNullOrEmpty(value) &&
+            value.Length <= 64 &&
+            Guid.TryParse(value, out _);
+    }
+
+    private static bool TryReadPowerAction(JsonElement root, out string action)
+    {
+        action = string.Empty;
+        if (!root.TryGetProperty("action", out var element) ||
+            element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var value = element.GetString();
+        if (value is not ("restart" or "shutdown"))
+        {
+            return false;
+        }
+
+        action = value;
+        return true;
     }
 
     private static bool IsValidStreamFeedback(byte[] payload)

@@ -213,6 +213,21 @@ async function expectNoFrame(socket, timeoutMs, label) {
   }
 }
 
+async function expectSocketClosed(socket, timeoutMs, label) {
+  let frame;
+  try {
+    frame = await socket.receiveFrame(timeoutMs);
+  } catch (error) {
+    if (String(error?.message ?? error).includes("Timed out reading local WebSocket data.")) {
+      throw new Error(`${label}: expected the relay to close the socket.`);
+    }
+    return;
+  }
+  if (frame.opcode !== 0x8) {
+    throw new Error(`${label}: expected a close frame, received opcode ${frame.opcode}.`);
+  }
+}
+
 async function exerciseDataChannel(hostSocket, controllerSocket, label) {
   const id = crypto.randomUUID();
   const offer = Buffer.from(JSON.stringify({
@@ -305,6 +320,34 @@ async function exerciseP0Relay(hostSocket, controllerSocket, label) {
   };
   await expectRelay(controllerSocket, hostSocket, probe, "to the Host");
   await expectRelay(hostSocket, controllerSocket, probe, "back to the Controller");
+
+  const restartRequestId = crypto.randomUUID();
+  await expectRelay(controllerSocket, hostSocket, {
+    type: "power-request",
+    requestId: restartRequestId,
+    action: "restart",
+  }, "to the Host");
+  await expectRelay(hostSocket, controllerSocket, {
+    type: "power-result",
+    requestId: restartRequestId,
+    action: "restart",
+    ok: true,
+    message: "Restart scheduled. The PC will restart in 10 seconds.",
+  }, "back to the Controller");
+
+  const shutdownRequestId = crypto.randomUUID();
+  await expectRelay(controllerSocket, hostSocket, {
+    type: "power-request",
+    requestId: shutdownRequestId,
+    action: "shutdown",
+  }, "to the Host");
+  await expectRelay(hostSocket, controllerSocket, {
+    type: "power-result",
+    requestId: shutdownRequestId,
+    action: "shutdown",
+    ok: false,
+    message: "Full control is not active for this session.",
+  }, "back to the Controller");
 
   await expectRelay(hostSocket, controllerSocket, {
     type: "screen-protocol",
@@ -1154,6 +1197,25 @@ async function run() {
     await expectControlState(controllerSocket, false, "Account support Controller revocation");
     controllerSocket.sendFrame(0x1, input);
     await expectNoFrame(hostSocket, 400, "Account support revoked control");
+    const disabledPowerRequest = Buffer.from(JSON.stringify({
+      type: "power-request",
+      requestId: crypto.randomUUID(),
+      action: "restart",
+    }));
+    controllerSocket.sendFrame(0x1, disabledPowerRequest);
+    await expectNoFrame(hostSocket, 400, "Account support power request while control is disabled");
+    const disabledPowerResult = Buffer.from(JSON.stringify({
+      type: "power-result",
+      requestId: crypto.randomUUID(),
+      action: "restart",
+      ok: false,
+      message: "Full control is not active for this session.",
+    }));
+    hostSocket.sendFrame(0x1, disabledPowerResult);
+    const relayedPowerResult = await controllerSocket.receiveFrame();
+    if (relayedPowerResult.opcode !== 0x1 || !relayedPowerResult.payload.equals(disabledPowerResult)) {
+      throw new Error("A power result was not relayed to the Controller while control was disabled.");
+    }
     hostSocket.sendFrame(0x1, Buffer.from('{"type":"control","enabled":true}'));
     await expectControlState(hostSocket, true, "Account support Host control re-enable");
     await expectControlState(controllerSocket, true, "Account support Controller control re-enable");
@@ -1179,6 +1241,19 @@ async function run() {
       login.accessToken,
     );
     await exerciseDataChannel(dataHostSocket, dataControllerSocket, "Account support session");
+
+    // A power request is only valid from the Controller. The relay must end a
+    // session whose Host tries to send one instead of forwarding it.
+    hostSocket.sendFrame(0x1, Buffer.from(JSON.stringify({
+      type: "power-request",
+      requestId: crypto.randomUUID(),
+      action: "restart",
+    })));
+    await expectSocketClosed(
+      controllerSocket,
+      3000,
+      "Account support Host power-request wrong direction",
+    );
   } finally {
     dataControllerSocket?.close();
     dataHostSocket?.close();
@@ -1392,6 +1467,21 @@ async function run() {
         await guestDataUrl("controller", controller.identity),
       );
       await exerciseDataChannel(dataHostSocket, dataControllerSocket, "Guest session");
+
+      // The relay must reject a power result whose message exceeds the decoded
+      // character limit and close the session instead of forwarding it.
+      hostSocket.sendFrame(0x1, Buffer.from(JSON.stringify({
+        type: "power-result",
+        requestId: crypto.randomUUID(),
+        action: "restart",
+        ok: true,
+        message: "x".repeat(401),
+      })));
+      await expectSocketClosed(
+        controllerSocket,
+        3000,
+        "Guest Host oversized power-result rejection",
+      );
     } finally {
       dataControllerSocket?.close();
       dataHostSocket?.close();
@@ -1426,7 +1516,7 @@ async function run() {
   }
 
   await testGuestSupport();
-  console.log("PASS: email account flow with refresh-token rotation, automatic same-account session approval, automatic full-control state for same-account support, view-only full-access marking, guest login-free support with manual control, Google OAuth configuration status, signed device enrollment, presence heartbeat and session participant presence refresh, code authorization, screen-frame relay, P0 protocol/feedback/probe/input-rate relay for same-account and guest sessions, file-transfer data relay including chunk acknowledgements, clipboard batches, and data-channel keepalive for same-account and guest sessions, session end, and code invalidation/refresh.");
+  console.log("PASS: email account flow with refresh-token rotation, automatic same-account session approval, automatic full-control state for same-account support, view-only full-access marking, guest login-free support with manual control, Google OAuth configuration status, signed device enrollment, presence heartbeat and session participant presence refresh, code authorization, screen-frame relay, P0 protocol/feedback/probe/input-rate/power-request/power-result relay for same-account and guest sessions, control-disabled power-request filtering and server-side power-result relay, invalid oversized power-result rejection, wrong-direction power-request rejection, file-transfer data relay including chunk acknowledgements, clipboard batches, and data-channel keepalive for same-account and guest sessions, session end, and code invalidation/refresh.");
 }
 
 run().catch((error) => {

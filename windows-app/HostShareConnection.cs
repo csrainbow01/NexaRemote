@@ -57,6 +57,8 @@ internal sealed class HostShareConnection : IDisposable
 
     public event Action<string>? StatusMessage;
 
+    public event Action<string, RemotePowerAction>? PowerRequested;
+
     public bool ControlEnabled => Volatile.Read(ref controlEnabled) == 1;
 
     public int RequestedScreenVersion => Volatile.Read(ref requestedScreenVersion);
@@ -200,6 +202,24 @@ internal sealed class HostShareConnection : IDisposable
         StatusMessage?.Invoke(enabled
             ? "Kendali aktif untuk sesi ini. Tekan \"Cabut kendali\" untuk menghentikannya."
             : "Kendali dicabut. Controller kembali hanya dapat melihat layar.");
+    }
+
+    public Task SendPowerResultAsync(
+        string requestId,
+        RemotePowerAction action,
+        bool ok,
+        string message,
+        CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "power-result",
+            requestId,
+            action = RemotePowerProtocol.ToWire(action),
+            ok,
+            message = RemotePowerProtocol.LimitMessage(message, ok),
+        });
+        return SendControlAsync(payload, cancellationToken);
     }
 
     public async Task ReceiveAsync(CancellationToken cancellationToken)
@@ -458,6 +478,20 @@ internal sealed class HostShareConnection : IDisposable
                             t0,
                         });
                         EnqueueControl(new OutgoingText(reply));
+                    }
+                    break;
+                case "power-request":
+                    if (root.TryGetProperty("requestId", out var requestIdElement) &&
+                        requestIdElement.ValueKind == JsonValueKind.String &&
+                        requestIdElement.GetString() is { Length: > 0 and <= 64 } requestId &&
+                        Guid.TryParse(requestId, out _) &&
+                        root.TryGetProperty("action", out var powerActionElement) &&
+                        powerActionElement.ValueKind == JsonValueKind.String &&
+                        RemotePowerProtocol.TryParseAction(
+                            powerActionElement.GetString(),
+                            out var powerAction))
+                    {
+                        PowerRequested?.Invoke(requestId, powerAction);
                     }
                     break;
             }

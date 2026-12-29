@@ -90,6 +90,7 @@ internal sealed class ScreenViewerForm : Form
     private double measuredMbps;
     private volatile int measuredRttMs = -1;
     private readonly ConcurrentDictionary<long, long> pendingProbes = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<RemotePowerResult>> pendingPowerRequests = new();
     private long latencyProbeId;
     private long lastKeyFrameRequestAt;
     private int lastReportedDroppedFrames;
@@ -329,6 +330,7 @@ internal sealed class ScreenViewerForm : Form
             pressedKeys.Clear();
             pressedButtons.Clear();
             DisposeDataChannelUi();
+            FailPendingPowerRequests("The session was closed before the Host replied.");
             stop.Cancel();
             socket?.Abort();
         };
@@ -852,8 +854,130 @@ internal sealed class ScreenViewerForm : Form
         }
         finally
         {
+            FailPendingPowerRequests("The screen connection closed before the Host replied.");
             SetControlState(enabled: false);
             socket?.Dispose();
+        }
+    }
+
+    public bool CanRequestPowerAction =>
+        !localPreview &&
+        !localViewOnly &&
+        controlEnabled &&
+        !stop.IsCancellationRequested &&
+        socket is { State: WebSocketState.Open };
+
+    public async Task<bool> WaitForControlEnabledAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        if (localPreview || localViewOnly || stop.IsCancellationRequested)
+        {
+            return false;
+        }
+        var deadline = Environment.TickCount64 + (long)Math.Max(0, timeout.TotalMilliseconds);
+        while (!stop.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            if (controlEnabled && socket is { State: WebSocketState.Open })
+            {
+                return true;
+            }
+
+            var remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                await Task.Delay((int)Math.Min(100, remaining), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    public async Task<RemotePowerResult> RequestPowerActionAsync(
+        RemotePowerAction action,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        if (localPreview || localViewOnly)
+        {
+            return RemotePowerResult.Failure("Restart and Shut Down are only available for another PC.");
+        }
+        if (!controlEnabled)
+        {
+            return RemotePowerResult.Failure("Full control is not active for this session.");
+        }
+        var currentSocket = socket;
+        if (stop.IsCancellationRequested || currentSocket is null || currentSocket.State != WebSocketState.Open)
+        {
+            return RemotePowerResult.Failure("The screen connection is not ready.");
+        }
+
+        var requestId = Guid.NewGuid().ToString("D");
+        var completion = new TaskCompletionSource<RemotePowerResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!pendingPowerRequests.TryAdd(requestId, completion))
+        {
+            return RemotePowerResult.Failure("Could not send the power request.");
+        }
+        if (!controlEnabled || stop.IsCancellationRequested || currentSocket.State != WebSocketState.Open)
+        {
+            pendingPowerRequests.TryRemove(requestId, out _);
+            return RemotePowerResult.Failure(!controlEnabled
+                ? "Full control is not active for this session."
+                : "The screen connection is not ready.");
+        }
+
+        try
+        {
+            EnqueueControlSend(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "power-request",
+                requestId,
+                action = RemotePowerProtocol.ToWire(action),
+            }));
+            SetStatus(action == RemotePowerAction.Restart
+                ? "Sending restart request to the Host..."
+                : "Sending shut down request to the Host...");
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopToken, cancellationToken);
+            var result = await completion.Task.WaitAsync(timeout, linked.Token).ConfigureAwait(false);
+            SetStatus(result.Message);
+            return result;
+        }
+        catch (TimeoutException)
+        {
+            return RemotePowerResult.Failure(
+                "The Host did not reply in time. The PC may still restart or shut down; check it before trying again.");
+        }
+        catch (OperationCanceledException)
+        {
+            return RemotePowerResult.Failure(
+                stop.IsCancellationRequested
+                    ? "The session closed before the Host replied."
+                    : "The power request was cancelled.");
+        }
+        finally
+        {
+            pendingPowerRequests.TryRemove(requestId, out _);
+        }
+    }
+
+    private void FailPendingPowerRequests(string message)
+    {
+        foreach (var entry in pendingPowerRequests)
+        {
+            if (pendingPowerRequests.TryRemove(entry.Key, out var completion))
+            {
+                completion.TrySetResult(RemotePowerResult.Failure(message));
+            }
         }
     }
 
@@ -897,6 +1021,31 @@ internal sealed class ScreenViewerForm : Form
                 if (rtt is >= 0 and <= 60_000)
                 {
                     measuredRttMs = (int)rtt;
+                }
+                return;
+            }
+
+            if (type.GetString() == "power-result" &&
+                root.TryGetProperty("requestId", out var powerRequestIdElement) &&
+                powerRequestIdElement.ValueKind == JsonValueKind.String &&
+                powerRequestIdElement.GetString() is { Length: > 0 and <= 64 } powerRequestId &&
+                root.TryGetProperty("action", out var powerActionElement) &&
+                powerActionElement.ValueKind == JsonValueKind.String &&
+                RemotePowerProtocol.TryParseAction(powerActionElement.GetString(), out _) &&
+                root.TryGetProperty("ok", out var okElement) &&
+                okElement.ValueKind is JsonValueKind.True or JsonValueKind.False &&
+                root.TryGetProperty("message", out var messageElement) &&
+                messageElement.ValueKind == JsonValueKind.String)
+            {
+                var resultOk = okElement.GetBoolean();
+                var resultMessage = RemotePowerProtocol.LimitMessage(
+                    messageElement.GetString() ?? string.Empty,
+                    resultOk);
+                if (pendingPowerRequests.TryRemove(powerRequestId, out var powerCompletion))
+                {
+                    powerCompletion.TrySetResult(new RemotePowerResult(
+                        resultOk,
+                        resultMessage));
                 }
             }
         }
@@ -1066,6 +1215,8 @@ internal sealed class ScreenViewerForm : Form
                 while (inputSendQueue.TryDequeue(out _))
                 {
                 }
+                FailPendingPowerRequests(
+                    "Full control was turned off before the Host replied. Check the remote PC before trying again.");
             }
             if (IsHandleCreated)
             {
@@ -1093,6 +1244,8 @@ internal sealed class ScreenViewerForm : Form
             while (inputSendQueue.TryDequeue(out _))
             {
             }
+            FailPendingPowerRequests(
+                "Full control was turned off before the Host replied. Check the remote PC before trying again.");
             controlStatus.ForeColor = AppTheme.Muted;
             controlStatus.Text = localPreview
                 ? localViewOnly

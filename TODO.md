@@ -1,8 +1,15 @@
 # NexaDesk — TODO
 
-Diperbarui: 26 Desember 2026
+Diperbarui: 29 Desember 2026
 
 ## Sedang dikerjakan
+
+- [ ] **Restart & Shut Down dari More Tools** — fungsi Restart/Shut Down sudah diimplementasikan, di-commit, dan diverifikasi lokal 29 Des 2026; belum dipaketkan/dipublikasikan dan server belum di-deploy (perubahan relay + app harus dikirim bersamaan):
+  - [x] Protokol kanal layar: Controller → Host `power-request` (`requestId` GUID, `action` `restart`/`shutdown`) dan Host → Controller `power-result` (`requestId`, `action`, `ok`, `message`). Relay memvalidasi kedua arah (`power-request` ≤512 byte, `power-result` ≤2048 byte, pesan ≤400 karakter), meneruskan `power-result` walau kontrol nonaktif, membuang `power-request` saat `room.ControlEnabled` false, dan menutup sesi bila Host mengirim `power-request`.
+  - [x] Keamanan Host (`HostScreenShareForm`): hanya sesi akun penuh (`allowPowerActions: grantFullAccess && !selfSession`, bukan view-only/transfer/self/guest), wajib `ControlEnabled`; dedupe `requestId` (32 terakhir) dan tolak aksi kedua setelah satu dijadwalkan; menjalankan `%SystemDirectory%\shutdown.exe` (`/r` atau `/s`, `/t 10`, `/f`, `/c "..."`) tanpa shell, timeout 8 dtk dengan kill/reap bila macet, laporan status/tray, dan `power-result` yang aman di bawah batas relay.
+  - [x] Alur Controller (`HomeForm` + `ScreenViewerForm`): More Tools hanya untuk perangkat remote akun yang online; menolak saat transfer aktif, sesi perangkat lain, atau sesi masih connecting; memakai ulang sesi full-control ke perangkat yang sama atau memulai sesi full-control otomatis, menunggu kontrol aktif hingga 15 dtk, meminta konfirmasi sebelum eksekusi, mengirim `power-request`, menunggu `power-result` hingga 15 dtk, lalu menutup viewer sementara; permintaan tertunda gagal cepat saat kontrol dicabut atau sesi ditutup; pesan timeout mengingatkan PC mungkin tetap restart/shutdown.
+  - [x] Verifikasi lokal 29 Des 2026: `dotnet build windows-app\NexaRemote.App.csproj -c Release` 0 warning/0 error; `dotnet build server\NexaRemote.Server.csproj -c Release` 0 error (4 warning NU1902/NU1903 lama); `node server\smoke-test.mjs` PASS termasuk relay `power-request`/`power-result` dua arah (akun & guest), `power-request` dibuang saat kontrol nonaktif, `power-result` tetap diteruskan, `power-result` kebesaran ditolak dan menutup sesi, serta `power-request` dari Host menutup sesi; `CodecSmokeTest` 33 PASS/0 FAIL; hash `settings.json`, `account-session.dat`, dan `Server\nexa-remote.db` tidak berubah setelah pengujian.
+  - [ ] Kirim build baru + deploy server relay bersamaan (butuh izin pengguna), lalu uji dua perangkat nyata untuk Restart/Shut Down.
 
 - [ ] **Perbaikan File Transfer mandiri build 11 (timeout "The remote device did not respond." & jendela host ikut terbuka)** — diperbaiki, dikemas, dan dipublikasikan sebagai build 12 pada 26 Des 2026; server tidak berubah; belum di-commit dan uji dua perangkat nyata masih pending:
   - [x] Akar masalah 1 (timeout): `SessionDataChannel.ReceiveAsync` membuang frame teks/biner yang datang sebelum ada subscriber, dan host transfer-only bisa mulai menerima data sebelum `FileTransferForm`/`FileTransferSession` yang dibuat di UI thread berlangganan; `fs-list` pertama dari Controller hilang sehingga `ListRemoteAsync` timeout 15 dtk. DB produksi mencatat dua sesi transfer-only gagal pada 25 Des 2026 (`8DCB976F-4F79-4036-A6A9-6383B99AE1C4`, `3BE6AB74-6998-4309-944E-C880AD9EA84A`, host `DESKTOP-OQVA5A3`, controller `DESKTOP-19D3U8D`, `TransferOnly=1`, `TrustedAutoApproved=1`).
@@ -302,6 +309,6 @@ Diperbarui: 26 Desember 2026
 
 ## Pending — Fitur lain
 
-- [ ] Terminal, Port Forwarding, Wake-on-LAN, Restart, Shut Down
+- [ ] Terminal, Port Forwarding, Wake-on-LAN
 - [ ] Audio, P2P, enkripsi end-to-end media
 - [ ] Terjemahan Inggris untuk halaman Terms baru

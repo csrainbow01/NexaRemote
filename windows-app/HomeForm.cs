@@ -48,6 +48,10 @@ internal sealed class HomeForm : Form
     private RemoteApiClient.DeviceResponse? selectedDevice;
     private Guid? requestedAccountSessionId;
     private Guid? activeControllerSessionId;
+    private Guid? requestedAccountDeviceId;
+    private Guid? activeControllerDeviceId;
+    private Guid? suppressViewerClosedNoticeSessionId;
+    private bool remotePowerActionInProgress;
     private ScreenViewerForm? accountViewer;
     private Guid? activeTransferSessionId;
     private FileTransferForm? accountTransferForm;
@@ -1101,6 +1105,18 @@ internal sealed class HomeForm : Form
             return;
         }
 
+        if (toolId == MoreToolsCatalog.Restart)
+        {
+            await InvokeRemotePowerActionAsync(restart: true);
+            return;
+        }
+
+        if (toolId == MoreToolsCatalog.ShutDown)
+        {
+            await InvokeRemotePowerActionAsync(restart: false);
+            return;
+        }
+
         var tool = MoreToolsCatalog.Find(toolId);
         var message = toolId switch
         {
@@ -1110,10 +1126,6 @@ internal sealed class HomeForm : Form
                 "Port Forwarding is not available in this build yet.",
             MoreToolsCatalog.WakeOnLan =>
                 "Wake-on-LAN is not available in this build yet.",
-            MoreToolsCatalog.Restart =>
-                "Restart is not available in this build yet.",
-            MoreToolsCatalog.ShutDown =>
-                "Shut Down is not available in this build yet.",
             _ => $"{tool.Title} is not available in this build yet.",
         };
         MessageBox.Show(
@@ -1184,6 +1196,234 @@ internal sealed class HomeForm : Form
         catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
         {
         }
+    }
+
+    private async Task InvokeRemotePowerActionAsync(bool restart)
+    {
+        var title = restart ? "Restart" : "Shut Down";
+        if (remotePowerActionInProgress)
+        {
+            ShowRemotePowerMessage(
+                title,
+                "A restart or shut down request is already in progress.",
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        remotePowerActionInProgress = true;
+        try
+        {
+            await RunRemotePowerActionAsync(restart, title);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ReportAccountActionStatus($"{title} failed: {ex.Message}", error: true);
+            ShowRemotePowerMessage(
+                title,
+                $"{title} failed: {ex.Message}",
+                MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            remotePowerActionInProgress = false;
+        }
+    }
+
+    private async Task RunRemotePowerActionAsync(bool restart, string title)
+    {
+        var action = restart ? RemotePowerAction.Restart : RemotePowerAction.ShutDown;
+        if (accountApi is null || accountIdentity is null)
+        {
+            ShowRemotePowerMessage(
+                title,
+                "Sign in to restart or shut down another PC.",
+                MessageBoxIcon.Information);
+            return;
+        }
+        if (selectedDevice is null)
+        {
+            ShowRemotePowerMessage(
+                title,
+                $"Select another PC registered on this account before choosing {title}.",
+                MessageBoxIcon.Information);
+            NavigateTo(AppPage.Devices);
+            return;
+        }
+
+        var device = FindAccountDevice(selectedDevice.Id);
+        if (device is null || IsCurrentDevice(device) || !IsRemoteDevice(device))
+        {
+            ShowRemotePowerMessage(
+                title,
+                $"{title} is only available for another PC registered on this account.",
+                MessageBoxIcon.Information);
+            return;
+        }
+        var deviceName = DisplayDeviceName(device.Name);
+        if (!IsDeviceOnline(device))
+        {
+            ShowRemotePowerMessage(
+                title,
+                $"{deviceName} is offline. {title} needs the other PC online.",
+                MessageBoxIcon.Information);
+            return;
+        }
+        if (activeTransferSessionId is not null ||
+            activeTransferCancellation is not null ||
+            accountTransferForm is { IsDisposed: false })
+        {
+            ShowRemotePowerMessage(
+                title,
+                $"End the active File Transfer session before choosing {title}.",
+                MessageBoxIcon.Information);
+            return;
+        }
+        if (requestedAccountSessionId is not null)
+        {
+            ShowRemotePowerMessage(
+                title,
+                "A session is still connecting. Wait for it to finish before choosing Restart or Shut Down.",
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        ScreenViewerForm? viewer = null;
+        Form dialogOwner = this;
+        if (activeControllerSessionId is not null)
+        {
+            if (accountViewer is not { IsDisposed: false } activeViewer ||
+                activeControllerDeviceId != device.Id)
+            {
+                ShowRemotePowerMessage(
+                    title,
+                    $"End the active session before choosing {title} for {deviceName}.",
+                    MessageBoxIcon.Information);
+                return;
+            }
+            viewer = activeViewer;
+            dialogOwner = activeViewer;
+            if (!activeViewer.CanRequestPowerAction)
+            {
+                ReportAccountActionStatus(
+                    "Full control is not active for this session.",
+                    error: true);
+                ShowRemotePowerMessage(
+                    title,
+                    "Full control is not active for this session. End the view-only session or reconnect with full control before choosing Restart or Shut Down.",
+                    MessageBoxIcon.Warning,
+                    owner: activeViewer);
+                return;
+            }
+        }
+
+        var confirmation = restart
+            ? $"Restart {deviceName}?\n\nThis will restart the remote PC, close all open apps, and discard unsaved work.\n\nOnly continue if you have permission to restart this PC."
+            : $"Shut down {deviceName}?\n\nThis will turn off the remote PC, close all open apps, and discard unsaved work.\n\nOnly continue if you have permission to shut down this PC.";
+        var confirmOwner = dialogOwner is { IsDisposed: false, Visible: true } ? dialogOwner : this;
+        var confirm = MessageBox.Show(
+            confirmOwner,
+            confirmation,
+            title,
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes)
+        {
+            ReportAccountActionStatus($"{title} cancelled.");
+            return;
+        }
+
+        var startedForAction = viewer is null;
+        var result = RemotePowerResult.Failure($"{title} was not sent.");
+        try
+        {
+            if (viewer is null)
+            {
+                ReportAccountActionStatus($"Starting a full-control session with {deviceName}...");
+                await RequestAccountSessionAsync(device);
+                if (accountViewer is not { IsDisposed: false } startedViewer ||
+                    activeControllerDeviceId != device.Id ||
+                    activeControllerSessionId is null)
+                {
+                    await AbandonPendingPowerSessionAsync(device.Id);
+                    result = RemotePowerResult.Failure(
+                        $"Could not start a full-control session with {deviceName}. {title} was not sent.");
+                }
+                else
+                {
+                    viewer = startedViewer;
+                    if (!await viewer.WaitForControlEnabledAsync(TimeSpan.FromSeconds(15)))
+                    {
+                        result = RemotePowerResult.Failure(
+                            $"Full control was not granted for the session. {title} was not sent.");
+                    }
+                    else
+                    {
+                        ReportAccountActionStatus(restart
+                            ? $"Sending restart request to {deviceName}..."
+                            : $"Sending shut down request to {deviceName}...");
+                        result = await viewer.RequestPowerActionAsync(
+                            action,
+                            TimeSpan.FromSeconds(15));
+                    }
+                }
+            }
+            else
+            {
+                ReportAccountActionStatus(restart
+                    ? $"Sending restart request to {deviceName}..."
+                    : $"Sending shut down request to {deviceName}...");
+                result = await viewer.RequestPowerActionAsync(
+                    action,
+                    TimeSpan.FromSeconds(15));
+            }
+        }
+        finally
+        {
+            if (startedForAction &&
+                viewer is { IsDisposed: false } &&
+                ReferenceEquals(accountViewer, viewer))
+            {
+                suppressViewerClosedNoticeSessionId = activeControllerSessionId;
+                viewer.CloseWithoutPrompt();
+            }
+        }
+
+        var resultOwner = viewer is { IsDisposed: false, Visible: true } ? viewer : null;
+        ShowRemotePowerMessage(
+            title,
+            result.Message,
+            result.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning,
+            owner: resultOwner);
+        ReportAccountActionStatus(result.Message, error: !result.Ok);
+        UpdateDashboard();
+    }
+
+    private void ShowRemotePowerMessage(
+        string title,
+        string message,
+        MessageBoxIcon icon,
+        Form? owner = null)
+    {
+        if (IsDisposed || Disposing || accountClosing)
+        {
+            return;
+        }
+        var dialogOwner = owner is { IsDisposed: false, Visible: true } ? owner : this;
+        MessageBox.Show(dialogOwner, message, title, MessageBoxButtons.OK, icon);
+    }
+
+    private async Task AbandonPendingPowerSessionAsync(Guid deviceId)
+    {
+        if (requestedAccountSessionId is not { } pendingId ||
+            requestedAccountDeviceId != deviceId)
+        {
+            return;
+        }
+        requestedAccountSessionId = null;
+        requestedAccountDeviceId = null;
+        selfSessionModes.Remove(pendingId);
+        await EndAccountControllerSessionAsync(pendingId);
     }
 
     private async Task OpenFileTransferFromHomeAsync()
@@ -3089,6 +3329,7 @@ internal sealed class HomeForm : Form
                     grantFullAccess: false,
                     selfSession: true);
                 requestedAccountSessionId = session.Id;
+                requestedAccountDeviceId = device.Id;
                 ReportAccountActionStatus(viewOnly
                     ? "Local view mode started. Opening the preview..."
                     : "Local desktop started. Opening the preview...");
@@ -3097,6 +3338,7 @@ internal sealed class HomeForm : Form
             }
 
             requestedAccountSessionId = session.Id;
+            requestedAccountDeviceId = device.Id;
             ReportAccountActionStatus(session.Status == "Approved"
                 ? wantsFullAccess
                     ? "Session approved with full control. Connecting..."
@@ -3344,8 +3586,11 @@ internal sealed class HomeForm : Form
             var session = await accountApi.GetSessionAsync(sessionId.Value);
             if (session.Status == "Approved" && requestedAccountSessionId == sessionId)
             {
+                var requestedDeviceId = requestedAccountDeviceId;
                 requestedAccountSessionId = null;
+                requestedAccountDeviceId = null;
                 activeControllerSessionId = sessionId;
+                activeControllerDeviceId = requestedDeviceId;
                 var isSelfSession = selfSessionModes.TryGetValue(sessionId.Value, out var selfViewOnly);
                 ReportAccountActionStatus(isSelfSession
                     ? selfViewOnly
@@ -3362,6 +3607,11 @@ internal sealed class HomeForm : Form
                 accountViewer = viewer;
                 viewer.FormClosed += async (_, _) =>
                {
+                   var suppressClosedNotice = suppressViewerClosedNoticeSessionId == sessionId.Value;
+                   if (suppressClosedNotice)
+                   {
+                       suppressViewerClosedNoticeSessionId = null;
+                   }
                    var wasSelfSession = selfSessionModes.Remove(sessionId.Value);
                    if (wasSelfSession &&
                        accountShareCancellations.TryGetValue(sessionId.Value, out var shareCancellation))
@@ -3376,14 +3626,21 @@ internal sealed class HomeForm : Form
                    {
                        await EndAccountControllerSessionAsync(sessionId.Value);
                    }
-                   activeControllerSessionId = null;
+                   if (activeControllerSessionId == sessionId)
+                   {
+                       activeControllerSessionId = null;
+                       activeControllerDeviceId = null;
+                   }
                    if (!accountClosing)
                    {
-                       ReportAccountActionStatus(wasSelfSession
-                           ? selfViewOnly
-                                ? "Local view session ended."
-                                : "Local desktop session ended."
-                           : "The view session has ended. Choose View mode to connect again.");
+                       if (!suppressClosedNotice)
+                       {
+                           ReportAccountActionStatus(wasSelfSession
+                               ? selfViewOnly
+                                   ? "Local view session ended."
+                                   : "Local desktop session ended."
+                               : "The view session has ended. Choose View mode to connect again.");
+                       }
                        UpdateDashboard();
                    }
                };
@@ -3394,11 +3651,13 @@ internal sealed class HomeForm : Form
             else if (session.Status is "Ended" or "Rejected")
             {
                 requestedAccountSessionId = null;
+                requestedAccountDeviceId = null;
                 selfSessionModes.Remove(sessionId.Value);
                 if (activeControllerSessionId == sessionId)
                 {
-                    accountViewer?.CloseWithoutPrompt();
                     activeControllerSessionId = null;
+                    activeControllerDeviceId = null;
+                    accountViewer?.CloseWithoutPrompt();
                 }
                 ReportAccountActionStatus(
                     session.Status == "Rejected" ? "The Host declined the session request." : "The view session has ended.",
@@ -3408,6 +3667,7 @@ internal sealed class HomeForm : Form
             else if (session.ExpiresAt <= DateTimeOffset.UtcNow)
             {
                 requestedAccountSessionId = null;
+                requestedAccountDeviceId = null;
                 selfSessionModes.Remove(sessionId.Value);
                 ReportAccountActionStatus("The session request expired before it was approved.", error: true);
                 UpdateDashboard();
@@ -3416,6 +3676,7 @@ internal sealed class HomeForm : Form
         catch (RemoteApiException ex)
         {
             requestedAccountSessionId = null;
+            requestedAccountDeviceId = null;
             ReportAccountActionStatus($"Could not check the session: {ex.Message}", error: true);
             UpdateDashboard();
         }
@@ -3486,7 +3747,8 @@ internal sealed class HomeForm : Form
             autoControl,
             viewOnly,
             startHidden: !selfSession,
-            localSession: selfSession);
+            localSession: selfSession,
+            allowPowerActions: grantFullAccess && !selfSession);
         using var noticeScope = notice;
         if (selfSession)
         {
