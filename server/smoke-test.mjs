@@ -332,7 +332,7 @@ async function exerciseP0Relay(hostSocket, controllerSocket, label) {
     requestId: restartRequestId,
     action: "restart",
     ok: true,
-    message: "Restart scheduled. The PC will restart in 10 seconds.",
+    message: "Restart started. The PC is restarting now.",
   }, "back to the Controller");
 
   const shutdownRequestId = crypto.randomUUID();

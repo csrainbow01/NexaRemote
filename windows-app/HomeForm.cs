@@ -36,6 +36,7 @@ internal sealed class HomeForm : Form
     private readonly Dictionary<Guid, DeviceRow> deviceRowsById = [];
     private readonly Dictionary<Guid, FavoriteDevice> favoritesById = [];
     private readonly HashSet<Guid> blockedAccountSessions = [];
+    private readonly HashSet<Guid> hiddenPowerSessions = [];
     private readonly ContextMenuStrip applicationMenu;
     private readonly ContextMenuStrip accountMenu;
     private readonly ToolTip accountDetailTip = new();
@@ -51,6 +52,7 @@ internal sealed class HomeForm : Form
     private Guid? requestedAccountDeviceId;
     private Guid? activeControllerDeviceId;
     private Guid? suppressViewerClosedNoticeSessionId;
+    private string? powerSessionStartError;
     private bool remotePowerActionInProgress;
     private ScreenViewerForm? accountViewer;
     private Guid? activeTransferSessionId;
@@ -1339,15 +1341,17 @@ internal sealed class HomeForm : Form
         {
             if (viewer is null)
             {
+                powerSessionStartError = null;
                 ReportAccountActionStatus($"Starting a full-control session with {deviceName}...");
-                await RequestAccountSessionAsync(device);
+                await RequestAccountSessionAsync(device, hideViewer: true);
                 if (accountViewer is not { IsDisposed: false } startedViewer ||
                     activeControllerDeviceId != device.Id ||
                     activeControllerSessionId is null)
                 {
                     await AbandonPendingPowerSessionAsync(device.Id);
-                    result = RemotePowerResult.Failure(
-                        $"Could not start a full-control session with {deviceName}. {title} was not sent.");
+                    result = RemotePowerResult.Failure(powerSessionStartError is { Length: > 0 } startError
+                        ? $"Could not start a full-control session with {deviceName}: {startError} {title} was not sent."
+                        : $"Could not start a full-control session with {deviceName}. {title} was not sent.");
                 }
                 else
                 {
@@ -1422,6 +1426,7 @@ internal sealed class HomeForm : Form
         }
         requestedAccountSessionId = null;
         requestedAccountDeviceId = null;
+        hiddenPowerSessions.Remove(pendingId);
         selfSessionModes.Remove(pendingId);
         await EndAccountControllerSessionAsync(pendingId);
     }
@@ -3271,7 +3276,8 @@ internal sealed class HomeForm : Form
     private async Task RequestAccountSessionAsync(
         RemoteApiClient.DeviceResponse device,
         bool viewOnly = false,
-        bool selfSession = false)
+        bool selfSession = false,
+        bool hideViewer = false)
     {
         var wantsFullAccess = !selfSession && !viewOnly;
         if (accountApi is null || accountIdentity is null)
@@ -3319,6 +3325,10 @@ internal sealed class HomeForm : Form
                 accountIdentity,
                 wantsFullAccess && !selfSession,
                 selfSession: selfSession);
+            if (hideViewer && !selfSession)
+            {
+                hiddenPowerSessions.Add(session.Id);
+            }
 
             if (selfSession && session.Status == "Approved")
             {
@@ -3353,14 +3363,26 @@ internal sealed class HomeForm : Form
         }
         catch (RemoteApiException ex)
         {
+            if (hideViewer)
+            {
+                powerSessionStartError = ex.Message;
+            }
             ReportAccountActionStatus($"Could not request the session: {ex.Message}", error: true);
         }
         catch (HttpRequestException ex)
         {
+            if (hideViewer)
+            {
+                powerSessionStartError = ex.Message;
+            }
             ReportAccountActionStatus($"The server is unavailable: {ex.Message}", error: true);
         }
         catch (TaskCanceledException ex)
         {
+            if (hideViewer)
+            {
+                powerSessionStartError = ex.Message;
+            }
             ReportAccountActionStatus($"The session request timed out: {ex.Message}", error: true);
         }
         finally
@@ -3592,18 +3614,22 @@ internal sealed class HomeForm : Form
                 activeControllerSessionId = sessionId;
                 activeControllerDeviceId = requestedDeviceId;
                 var isSelfSession = selfSessionModes.TryGetValue(sessionId.Value, out var selfViewOnly);
+                var hideViewer = hiddenPowerSessions.Remove(sessionId.Value);
                 ReportAccountActionStatus(isSelfSession
                     ? selfViewOnly
                         ? "Local view ready. Opening the preview..."
                         : "Local desktop ready. Opening the preview..."
-                    : "Session approved. Opening the screen...");
+                    : hideViewer
+                        ? "Session approved. Connecting..."
+                        : "Session approved. Opening the screen...");
                 var viewer = new ScreenViewerForm(
                     accountApi,
                     accountIdentity,
                     sessionId.Value,
                     localPreview: isSelfSession,
                     localViewOnly: selfViewOnly,
-                    hostLabel: isSelfSession ? "this PC" : "the Host");
+                    hostLabel: isSelfSession ? "this PC" : "the Host",
+                    startHidden: hideViewer);
                 accountViewer = viewer;
                 viewer.FormClosed += async (_, _) =>
                {
@@ -3644,14 +3670,22 @@ internal sealed class HomeForm : Form
                        UpdateDashboard();
                    }
                };
-                viewer.Show();
-                viewer.Activate();
+                if (hideViewer)
+                {
+                    viewer.StartHiddenSession();
+                }
+                else
+                {
+                    viewer.Show();
+                    viewer.Activate();
+                }
                 UpdateDashboard();
             }
             else if (session.Status is "Ended" or "Rejected")
             {
                 requestedAccountSessionId = null;
                 requestedAccountDeviceId = null;
+                hiddenPowerSessions.Remove(sessionId.Value);
                 selfSessionModes.Remove(sessionId.Value);
                 if (activeControllerSessionId == sessionId)
                 {
@@ -3668,6 +3702,7 @@ internal sealed class HomeForm : Form
             {
                 requestedAccountSessionId = null;
                 requestedAccountDeviceId = null;
+                hiddenPowerSessions.Remove(sessionId.Value);
                 selfSessionModes.Remove(sessionId.Value);
                 ReportAccountActionStatus("The session request expired before it was approved.", error: true);
                 UpdateDashboard();
@@ -3677,6 +3712,10 @@ internal sealed class HomeForm : Form
         {
             requestedAccountSessionId = null;
             requestedAccountDeviceId = null;
+            if (sessionId is { } failedSessionId)
+            {
+                hiddenPowerSessions.Remove(failedSessionId);
+            }
             ReportAccountActionStatus($"Could not check the session: {ex.Message}", error: true);
             UpdateDashboard();
         }

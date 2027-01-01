@@ -1,13 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using NexaRemote.Windows.Shared;
 
 namespace NexaRemote.App;
 
 internal sealed class HostScreenShareForm : Form
 {
-    private const int PowerShutdownDelaySeconds = 10;
     private static readonly TimeSpan PowerCommandTimeout = TimeSpan.FromSeconds(8);
     private readonly Label shareStatus;
     private readonly Label controlStatus;
@@ -38,7 +36,7 @@ internal sealed class HostScreenShareForm : Form
     private bool trustRequestPending;
     private bool trustSaved;
     private bool powerActionInProgress;
-    private RemotePowerAction? scheduledPowerAction;
+    private RemotePowerAction? acceptedPowerAction;
     private NotifyIcon? controlTrayIcon;
     private ContextMenuStrip? controlTrayMenu;
     private ToolStripMenuItem? trustTrayItem;
@@ -898,14 +896,14 @@ internal sealed class HostScreenShareForm : Form
         {
             return;
         }
-        if (powerActionInProgress || scheduledPowerAction is not null)
+        if (powerActionInProgress || acceptedPowerAction is not null)
         {
             _ = SendPowerResultSafeAsync(
                 shareConnection,
                 requestId,
                 action,
                 ok: false,
-                "Another restart or shutdown is already scheduled for this PC.");
+                "Another restart or shutdown is already in progress for this PC.");
             return;
         }
 
@@ -949,8 +947,10 @@ internal sealed class HostScreenShareForm : Form
                         WorkingDirectory = Environment.SystemDirectory,
                     };
                     startInfo.ArgumentList.Add(action == RemotePowerAction.Restart ? "/r" : "/s");
+                    // Windows defaults to a 30-second delay when /t is omitted.
+                    // /t 0 executes the restart or shutdown immediately.
                     startInfo.ArgumentList.Add("/t");
-                    startInfo.ArgumentList.Add(PowerShutdownDelaySeconds.ToString(CultureInfo.InvariantCulture));
+                    startInfo.ArgumentList.Add("0");
                     startInfo.ArgumentList.Add("/f");
                     startInfo.ArgumentList.Add("/c");
                     startInfo.ArgumentList.Add(action == RemotePowerAction.Restart
@@ -1008,10 +1008,10 @@ internal sealed class HostScreenShareForm : Form
                                 if (process.ExitCode == 0)
                                 {
                                     ok = true;
-                                    scheduledPowerAction = action;
+                                    acceptedPowerAction = action;
                                     message = action == RemotePowerAction.Restart
-                                        ? $"Restart scheduled. The PC will restart in {PowerShutdownDelaySeconds} seconds."
-                                        : $"Shut Down scheduled. The PC will shut down in {PowerShutdownDelaySeconds} seconds.";
+                                        ? "Restart started. The PC is restarting now."
+                                        : "Shut Down started. The PC is shutting down now.";
                                 }
                                 else
                                 {

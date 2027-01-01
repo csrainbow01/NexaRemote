@@ -23,8 +23,10 @@ internal sealed class ScreenViewerForm : Form
     private readonly Guid sessionId;
     private readonly bool localPreview;
     private readonly bool localViewOnly;
+    private readonly bool startHidden;
     private readonly string hostLabel;
     private bool closingConfirmed;
+    private int receiveStarted;
     private readonly CancellationTokenSource stop = new();
     private readonly CancellationToken stopToken;
     private readonly SemaphoreSlim sendGate = new(1, 1);
@@ -105,13 +107,15 @@ internal sealed class ScreenViewerForm : Form
         Guid sessionId,
         bool localPreview = false,
         bool localViewOnly = false,
-        string? hostLabel = null)
+        string? hostLabel = null,
+        bool startHidden = false)
     {
         this.api = api;
         this.identity = identity;
         this.sessionId = sessionId;
         this.localPreview = localPreview;
         this.localViewOnly = localViewOnly;
+        this.startHidden = startHidden;
         stopToken = stop.Token;
         this.hostLabel = hostLabel ?? (localPreview ? "this PC" : "the Host");
         Text = localPreview
@@ -124,6 +128,10 @@ internal sealed class ScreenViewerForm : Form
         Font = AppTheme.Font(9.5f);
         KeyPreview = true;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        if (startHidden)
+        {
+            ShowInTaskbar = false;
+        }
         LoadKeyboardShortcuts();
 
         root = new TableLayoutPanel
@@ -305,7 +313,7 @@ internal sealed class ScreenViewerForm : Form
         header.SizeChanged += (_, _) => UpdateResolutionStatus();
         viewport.Resize += (_, _) => UpdateResolutionStatus();
 
-        Shown += (_, _) => _ = Task.Run(ReceiveScreenAsync);
+        Shown += (_, _) => StartReceive();
         KeyDown += OnKeyDown;
         KeyUp += OnKeyUp;
         Deactivate += (_, _) => ReleasePressedInput();
@@ -763,9 +771,12 @@ internal sealed class ScreenViewerForm : Form
             Volatile.Write(ref measuredRecvFps, 0d);
             measuredMbps = 0;
             EnsureSendPump();
-            await SendScreenProtocolRequestAsync(2);
-            _ = FeedbackLoopAsync(stopToken);
-            _ = AttachDataChannelAsync(screenDirect);
+            if (!startHidden)
+            {
+                await SendScreenProtocolRequestAsync(2);
+                _ = FeedbackLoopAsync(stopToken);
+                _ = AttachDataChannelAsync(screenDirect);
+            }
             var buffer = new byte[32 * 1024];
 
             while (socket.State == WebSocketState.Open && !stop.IsCancellationRequested)
@@ -814,7 +825,12 @@ internal sealed class ScreenViewerForm : Form
 
                 if (messageType == WebSocketMessageType.Binary)
                 {
-                    await HandleFrameAsync(message.ToArray());
+                    // Hidden power sessions never show a viewer; read and drop
+                    // screen frames so the Host stream cannot stall the channel.
+                    if (!startHidden)
+                    {
+                        await HandleFrameAsync(message.ToArray());
+                    }
                 }
                 else if (messageType == WebSocketMessageType.Text)
                 {
@@ -866,6 +882,25 @@ internal sealed class ScreenViewerForm : Form
         controlEnabled &&
         !stop.IsCancellationRequested &&
         socket is { State: WebSocketState.Open };
+
+    public void StartHiddenSession()
+    {
+        if (!startHidden || IsDisposed || Disposing)
+        {
+            return;
+        }
+        _ = Handle;
+        StartReceive();
+    }
+
+    private void StartReceive()
+    {
+        if (Interlocked.Exchange(ref receiveStarted, 1) != 0)
+        {
+            return;
+        }
+        _ = Task.Run(ReceiveScreenAsync);
+    }
 
     public async Task<bool> WaitForControlEnabledAsync(
         TimeSpan timeout,
