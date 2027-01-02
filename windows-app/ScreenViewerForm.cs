@@ -26,6 +26,7 @@ internal sealed class ScreenViewerForm : Form
     private readonly bool startHidden;
     private readonly bool allowTerminal;
     private readonly string hostLabel;
+    private readonly string deviceName;
     private bool closingConfirmed;
     private int receiveStarted;
     private readonly CancellationTokenSource stop = new();
@@ -73,7 +74,7 @@ internal sealed class ScreenViewerForm : Form
     private SessionDataChannel? dataChannel;
     private Action? dataChannelClosedHandler;
     private FileTransferForm? transferForm;
-    private TerminalForm? terminalForm;
+    private TerminalManagerForm? terminalForm;
     private bool pendingTerminalShow;
     private ClipboardFileSync? clipboardSync;
     private bool pendingTransferShow;
@@ -114,7 +115,8 @@ internal sealed class ScreenViewerForm : Form
         bool localViewOnly = false,
         string? hostLabel = null,
         bool startHidden = false,
-        bool allowTerminal = false)
+        bool allowTerminal = false,
+        string? deviceName = null)
     {
         this.api = api;
         this.identity = identity;
@@ -125,6 +127,9 @@ internal sealed class ScreenViewerForm : Form
         this.allowTerminal = allowTerminal && !localPreview && !localViewOnly;
         stopToken = stop.Token;
         this.hostLabel = hostLabel ?? (localPreview ? "this PC" : "the Host");
+        this.deviceName = string.IsNullOrWhiteSpace(deviceName)
+            ? this.hostLabel
+            : deviceName.Trim();
         Text = localPreview
             ? localViewOnly ? "NexaDesk - Local View" : "NexaDesk - Local Desktop"
             : "NexaDesk - Screen View";
@@ -1305,7 +1310,7 @@ internal sealed class ScreenViewerForm : Form
         }
         if (!allowTerminal || localPreview || localViewOnly)
         {
-            error = "Interactive Terminal is only available for another PC with full control.";
+            error = "Remote terminal is only available for another PC with full control.";
             SetStatus(error);
             return false;
         }
@@ -1316,14 +1321,14 @@ internal sealed class ScreenViewerForm : Form
         }
         if (!controlEnabled)
         {
-            error = "Full control is required for Interactive Terminal. Reconnect with full control before opening Terminal.";
+            error = "Full control is required for Remote terminal. Reconnect with full control before opening Terminal.";
             SetStatus(error);
             return false;
         }
         if (dataChannel is not { IsOpen: true })
         {
             pendingTerminalShow = true;
-            SetStatus("Preparing the terminal connection...");
+            SetStatus("Preparing the remote terminal connection...");
             return true;
         }
 
@@ -1343,11 +1348,11 @@ internal sealed class ScreenViewerForm : Form
     {
         if (!allowTerminal || localPreview || localViewOnly)
         {
-            return "Interactive Terminal is only available for another PC with full control.";
+            return "Remote terminal is only available for another PC with full control.";
         }
         if (!controlEnabled)
         {
-            return "Full control is required for Interactive Terminal.";
+            return "Full control is required for Remote terminal.";
         }
         if (dataChannel is null)
         {
@@ -1357,7 +1362,7 @@ internal sealed class ScreenViewerForm : Form
         {
             return "The data connection was closed.";
         }
-        return "Interactive Terminal is not available for this session.";
+        return "Remote terminal is not available for this session.";
     }
 
     private void UpdateTerminalAvailability()
@@ -1400,7 +1405,7 @@ internal sealed class ScreenViewerForm : Form
             return;
         }
 
-        var form = new TerminalForm(channel, hostLabel);
+        var form = new TerminalManagerForm(channel, deviceName);
         terminalForm = form;
         form.FormClosed += (_, _) =>
         {

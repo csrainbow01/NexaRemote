@@ -5,13 +5,15 @@ using System.Text;
 namespace NexaRemote.App;
 
 /// <summary>
-/// Host side of the interactive Terminal. One shell may be active per data
-/// channel. The relay validates terminal frames, but direct peer-to-peer data
-/// bypasses it, so this manager independently enforces eligibility, active
-/// full control, and process cleanup.
+/// Host side of the interactive Terminal. Up to <see cref="MaximumConcurrentTerminals"/>
+/// shells may be active per data channel. The relay validates terminal frames,
+/// but direct peer-to-peer data bypasses it, so this manager independently
+/// enforces eligibility, active full control, session limits, and process
+/// cleanup.
 /// </summary>
 internal sealed class HostTerminalManager : IDisposable
 {
+    public const int MaximumConcurrentTerminals = 8;
     private const int MaximumQueuedInputBytes = 512 * 1024;
     private const int ErrorBurst = 8;
     private const long ErrorWindowMs = 1000;
@@ -20,7 +22,7 @@ internal sealed class HostTerminalManager : IDisposable
     private readonly bool allowTerminal;
     private readonly Func<bool> isControlEnabled;
     private readonly object sync = new();
-    private HostTerminal? active;
+    private readonly Dictionary<Guid, HostTerminal> active = new();
     private int disposed;
     private long errorWindowStarted;
     private int errorWindowCount;
@@ -40,13 +42,16 @@ internal sealed class HostTerminalManager : IDisposable
 
     public void TerminateAll(string message)
     {
-        HostTerminal? terminal;
+        HostTerminal[] terminals;
         lock (sync)
         {
-            terminal = active;
+            terminals = active.Values.ToArray();
         }
 
-        terminal?.Terminate(message, overrideExitCode: -1);
+        foreach (var terminal in terminals)
+        {
+            terminal.Terminate(message, overrideExitCode: -1);
+        }
     }
 
     private void HandleChannelClosed()
@@ -102,7 +107,6 @@ internal sealed class HostTerminalManager : IDisposable
 
     private void HandleStart(TerminalStartMessage start)
     {
-        HostTerminal? replaced = null;
         HostTerminal? terminal = null;
         string? failure = null;
         string? rejected = null;
@@ -124,9 +128,13 @@ internal sealed class HostTerminalManager : IDisposable
             {
                 rejected = "Full control is not active for this session.";
             }
-            else if (active is { IsTerminated: false })
+            else if (active.TryGetValue(start.TerminalId, out var existing) && !existing.IsTerminated)
             {
-                replaced = active;
+                rejected = "A terminal with this ID is already running.";
+            }
+            else if (active.Values.Count(candidate => !candidate.IsTerminated) >= MaximumConcurrentTerminals)
+            {
+                rejected = "Too many terminal sessions are running on this PC.";
             }
             else
             {
@@ -138,7 +146,7 @@ internal sealed class HostTerminalManager : IDisposable
                         channel,
                         HandleTerminalExited,
                         HandleInputOverflow);
-                    active = terminal;
+                    active[start.TerminalId] = terminal;
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -150,11 +158,6 @@ internal sealed class HostTerminalManager : IDisposable
         if (rejected is not null)
         {
             SendErrorLimited(start.TerminalId, rejected);
-            return;
-        }
-        if (replaced is not null)
-        {
-            SendErrorLimited(start.TerminalId, "A terminal is already running on this PC.");
             return;
         }
         if (terminal is null)
@@ -175,10 +178,10 @@ internal sealed class HostTerminalManager : IDisposable
         HostTerminal? terminal;
         lock (sync)
         {
-            terminal = active;
+            active.TryGetValue(input.TerminalId, out terminal);
         }
 
-        if (terminal is null || terminal.TerminalId != input.TerminalId)
+        if (terminal is null)
         {
             SendErrorLimited(input.TerminalId, "The terminal is not running.");
             return;
@@ -199,10 +202,10 @@ internal sealed class HostTerminalManager : IDisposable
         HostTerminal? terminal;
         lock (sync)
         {
-            terminal = active;
+            active.TryGetValue(close.TerminalId, out terminal);
         }
 
-        if (terminal is not null && terminal.TerminalId == close.TerminalId)
+        if (terminal is not null)
         {
             terminal.Terminate("Terminal closed by the Controller.", overrideExitCode: -1);
         }
@@ -225,9 +228,10 @@ internal sealed class HostTerminalManager : IDisposable
     {
         lock (sync)
         {
-            if (ReferenceEquals(active, terminal))
+            if (active.TryGetValue(terminal.TerminalId, out var current) &&
+                ReferenceEquals(current, terminal))
             {
-                active = null;
+                active.Remove(terminal.TerminalId);
             }
         }
 
@@ -281,14 +285,17 @@ internal sealed class HostTerminalManager : IDisposable
         channel.TextReceived -= HandleTextReceived;
         channel.BinaryReceived -= HandleBinaryReceived;
         channel.Closed -= HandleChannelClosed;
-        HostTerminal? terminal;
+        HostTerminal[] terminals;
         lock (sync)
         {
-            terminal = active;
-            active = null;
+            terminals = active.Values.ToArray();
+            active.Clear();
         }
 
-        terminal?.Dispose();
+        foreach (var terminal in terminals)
+        {
+            terminal.Dispose();
+        }
     }
 
     private sealed class HostTerminal : IDisposable

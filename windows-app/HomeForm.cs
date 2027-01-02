@@ -1459,7 +1459,7 @@ internal sealed class HomeForm : Form
 
         if (accountApi is null || accountIdentity is null)
         {
-            SetAccountNotice("Sign in to use Interactive Terminal with another device.");
+            SetAccountNotice("Sign in to use Remote terminal with another device.");
             return;
         }
 
@@ -1524,7 +1524,7 @@ internal sealed class HomeForm : Form
 
         if (!startedViewer.IsDisposed && !accountClosing)
         {
-            var message = "Interactive Terminal needs full control and an open data connection. Check the other PC and try again.";
+            var message = "Remote terminal needs full control and an open data connection. Check the other PC and try again.";
             SetAccountNotice(message, error: true);
             MessageBox.Show(
                 startedViewer,
@@ -3721,6 +3721,9 @@ internal sealed class HomeForm : Form
                 activeControllerDeviceId = requestedDeviceId;
                 var isSelfSession = selfSessionModes.TryGetValue(sessionId.Value, out var selfViewOnly);
                 var hideViewer = hiddenPowerSessions.Remove(sessionId.Value);
+                var requestedDevice = requestedDeviceId is { } deviceId
+                    ? FindAccountDevice(deviceId)
+                    : null;
                 var controllerFullAccess = !isSelfSession && requestedAccountFullAccess;
                 requestedAccountFullAccess = false;
                 activeControllerFullAccess = controllerFullAccess;
@@ -3739,7 +3742,10 @@ internal sealed class HomeForm : Form
                     localViewOnly: selfViewOnly,
                     hostLabel: isSelfSession ? "this PC" : "the Host",
                     startHidden: hideViewer,
-                    allowTerminal: controllerFullAccess && !hideViewer);
+                    allowTerminal: controllerFullAccess && !hideViewer,
+                    deviceName: requestedDevice is null
+                        ? null
+                        : DisplayDeviceName(requestedDevice.Name));
                 accountViewer = viewer;
                 viewer.FormClosed += async (_, _) =>
                {
