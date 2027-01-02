@@ -22,11 +22,14 @@ internal sealed class HostScreenShareForm : Form
     private readonly bool localSession;
     private readonly bool transferOnly;
     private readonly bool allowPowerActions;
+    private readonly bool allowTerminal;
+    private readonly bool allowFileTransfer;
     private readonly HashSet<string> processedPowerRequests = new(StringComparer.Ordinal);
     private readonly Queue<string> processedPowerRequestOrder = new();
     private bool HideControlControls => autoControl || viewOnly || transferOnly;
     private HostShareConnection? connection;
     private SessionDataChannel? dataChannel;
+    private HostTerminalManager? terminalManager;
     private FileTransferForm? transferForm;
     private ClipboardFileSync? clipboardSync;
     private bool pendingTransferShow;
@@ -55,7 +58,9 @@ internal sealed class HostScreenShareForm : Form
         bool startHidden = false,
         bool localSession = false,
         bool transferOnly = false,
-        bool allowPowerActions = false)
+        bool allowPowerActions = false,
+        bool allowTerminal = false,
+        bool allowFileTransfer = true)
     {
         this.stop = stop;
         this.trustController = trustController;
@@ -65,6 +70,8 @@ internal sealed class HostScreenShareForm : Form
         this.localSession = localSession;
         this.transferOnly = transferOnly;
         this.allowPowerActions = allowPowerActions && !transferOnly && !viewOnly && !localSession;
+        this.allowTerminal = allowTerminal && !transferOnly && !viewOnly && !localSession;
+        this.allowFileTransfer = allowFileTransfer;
         Text = transferOnly ? "NexaDesk - File Transfer" : "NexaDesk - Screen Sharing";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -263,8 +270,29 @@ internal sealed class HostScreenShareForm : Form
         }
 
         dataChannel = channel;
-        fileTransferUnavailable = false;
         channel.Closed += HandleDataChannelClosed;
+        if (allowTerminal)
+        {
+            terminalManager = new HostTerminalManager(
+                channel,
+                allowTerminal: true,
+                () => connection is { ControlEnabled: true });
+        }
+
+        if (!allowFileTransfer)
+        {
+            // The data channel stays attached for Terminal even when file
+            // transfer is turned off in Settings. Do not expose the file
+            // transfer UI or clipboard sync against that preference.
+            fileTransferUnavailable = true;
+            pendingTransferShow = false;
+            transferButton.Enabled = false;
+            fileStatus.Text = "File transfer is turned off in Settings.";
+            UpdateTrayMenu();
+            return;
+        }
+
+        fileTransferUnavailable = false;
         transferButton.Enabled = true;
         fileStatus.Text = "File transfer is ready.";
         Func<long>? budgetProvider = connection is null
@@ -339,13 +367,15 @@ internal sealed class HostScreenShareForm : Form
         }
 
         if (value.StartsWith("File transfer is unavailable", StringComparison.Ordinal) ||
-            value.StartsWith("File transfer is turned off", StringComparison.Ordinal))
+            value.StartsWith("File transfer is turned off", StringComparison.Ordinal) ||
+            value.StartsWith("Terminal is unavailable", StringComparison.Ordinal))
         {
             pendingTransferShow = false;
             fileTransferUnavailable = true;
         }
 
         fileStatus.Text = value;
+        UpdateTrayMenu();
     }
 
     private void HandleDataChannelClosed()
@@ -363,12 +393,16 @@ internal sealed class HostScreenShareForm : Form
             return;
         }
 
+        terminalManager?.Dispose();
+        terminalManager = null;
         clipboardSync?.Dispose();
         clipboardSync = null;
         pendingTransferShow = false;
         fileTransferUnavailable = true;
         transferButton.Enabled = false;
-        fileStatus.Text = "The file transfer channel is closed.";
+        fileStatus.Text = allowFileTransfer
+            ? "The file transfer channel is closed."
+            : "The connection to the Controller is closed.";
     }
 
     protected override void Dispose(bool disposing)
@@ -383,6 +417,8 @@ internal sealed class HostScreenShareForm : Form
                 connection = null;
             }
 
+            terminalManager?.Dispose();
+            terminalManager = null;
             if (dataChannel is not null)
             {
                 dataChannel.Closed -= HandleDataChannelClosed;
@@ -552,6 +588,13 @@ internal sealed class HostScreenShareForm : Form
 
     private void HandleControlStateChanged(bool enabled)
     {
+        if (!enabled)
+        {
+            // ControlStateChanged fires synchronously on the receive loop right
+            // after ControlEnabled flips. Kill remote shells before any UI
+            // marshalling so a revoked Controller cannot keep typing.
+            terminalManager?.TerminateAll("Full control was turned off.");
+        }
         if (IsDisposed || Disposing)
         {
             return;

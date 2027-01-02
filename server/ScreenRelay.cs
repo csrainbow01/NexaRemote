@@ -15,6 +15,14 @@ internal sealed class ScreenRelay
     private const int MaximumPowerMessageChars = 400;
     private const int MaximumDataTextBytes = 128 * 1024;
     private const int MaximumDataBinaryBytes = 512 * 1024;
+    private const int MaximumTerminalTextBytes = 48 * 1024;
+    private const int MaximumTerminalInputBytes = 8 * 1024;
+    private const int MaximumTerminalOutputBytes = 32 * 1024;
+    private const int MaximumTerminalMessageChars = 400;
+    private const int MinimumTerminalColumns = 20;
+    private const int MaximumTerminalColumns = 500;
+    private const int MinimumTerminalRows = 5;
+    private const int MaximumTerminalRows = 200;
     private const int BufferSize = 32 * 1024;
     private const int DataBufferSize = 64 * 1024;
     private const int MaximumMouseMovesPerSecond = 150;
@@ -41,6 +49,12 @@ internal sealed class ScreenRelay
         "clipboard-files",
         "data-ping",
         "data-pong",
+        "terminal-start",
+        "terminal-input",
+        "terminal-close",
+        "terminal-output",
+        "terminal-exit",
+        "terminal-error",
     ];
     private readonly ConcurrentDictionary<Guid, Room> rooms = new();
     private readonly ConcurrentDictionary<Guid, Room> dataRooms = new();
@@ -167,7 +181,8 @@ internal sealed class ScreenRelay
         Guid sessionId,
         string role,
         WebSocket socket,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowTerminal = false)
     {
         var room = dataRooms.GetOrAdd(sessionId, static _ => new Room());
         await room.Gate.WaitAsync(cancellationToken);
@@ -207,7 +222,7 @@ internal sealed class ScreenRelay
             await room.Paired.Task.WaitAsync(cancellationToken);
             if (role == "host")
             {
-                await RelayDataSessionAsync(room, cancellationToken);
+                await RelayDataSessionAsync(sessionId, room, allowTerminal, cancellationToken);
             }
             else
             {
@@ -227,7 +242,11 @@ internal sealed class ScreenRelay
         }
     }
 
-    private static async Task RelayDataSessionAsync(Room room, CancellationToken cancellationToken)
+    private async Task RelayDataSessionAsync(
+        Guid sessionId,
+        Room room,
+        bool allowTerminal,
+        CancellationToken cancellationToken)
     {
         if (room.Host is null || room.Controller is null)
         {
@@ -236,14 +255,20 @@ internal sealed class ScreenRelay
 
         using var relayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var hostTask = ForwardDataMessagesAsync(
+            sessionId,
             room.Host,
             room.Controller,
             room.ControllerSendLock,
+            fromController: false,
+            allowTerminal,
             relayCancellation.Token);
         var controllerTask = ForwardDataMessagesAsync(
+            sessionId,
             room.Controller,
             room.Host,
             room.HostSendLock,
+            fromController: true,
+            allowTerminal,
             relayCancellation.Token);
         var completedTask = await Task.WhenAny(hostTask, controllerTask);
         relayCancellation.Cancel();
@@ -264,10 +289,13 @@ internal sealed class ScreenRelay
         }
     }
 
-    private static async Task ForwardDataMessagesAsync(
+    private async Task ForwardDataMessagesAsync(
+        Guid sessionId,
         WebSocket from,
         WebSocket to,
         SemaphoreSlim sendLock,
+        bool fromController,
+        bool allowTerminal,
         CancellationToken cancellationToken)
     {
         var buffer = new byte[DataBufferSize];
@@ -315,9 +343,22 @@ internal sealed class ScreenRelay
                     throw new WebSocketException("The data chunk is missing its transfer header.");
                 }
             }
-            else if (!IsValidDataText(message.GetBuffer().AsSpan(0, (int)message.Length)))
+            else
             {
-                throw new WebSocketException("The data channel received an unsupported message.");
+                var text = message.GetBuffer().AsSpan(0, (int)message.Length);
+                if (!TryValidateDataText(text, fromController, allowTerminal, out var isTerminal))
+                {
+                    throw new WebSocketException("The data channel received an unsupported message.");
+                }
+
+                // Terminal traffic is only relayed while the screen session exists
+                // and full control is currently enabled. Dropping the message keeps
+                // the data channel (and any file transfer) alive when control is
+                // revoked; the Host also enforces the same rule on direct links.
+                if (isTerminal && !CanRelayTerminal(sessionId))
+                {
+                    continue;
+                }
             }
 
             await SendDataAsync(
@@ -329,11 +370,34 @@ internal sealed class ScreenRelay
         }
     }
 
-    private static bool IsValidDataText(ReadOnlySpan<byte> payload)
+    private bool CanRelayTerminal(Guid sessionId)
     {
+        if (!rooms.TryGetValue(sessionId, out var screenRoom) ||
+            screenRoom.Completed.Task.IsCompleted)
+        {
+            return false;
+        }
+
+        return screenRoom.ControlEnabled;
+    }
+
+    private static bool IsTerminalMessageType(string? messageType) =>
+        messageType is "terminal-start" or "terminal-input" or "terminal-close" or
+            "terminal-output" or "terminal-exit" or "terminal-error";
+
+    private static bool TryValidateDataText(
+        ReadOnlySpan<byte> payload,
+        bool fromController,
+        bool allowTerminal,
+        out bool isTerminal)
+    {
+        isTerminal = false;
         try
         {
-            using var document = JsonDocument.Parse(payload.ToArray());
+            using var document = JsonDocument.Parse(payload.ToArray(), new JsonDocumentOptions
+            {
+                MaxDepth = 8,
+            });
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
                 !root.TryGetProperty("type", out var type) ||
@@ -343,13 +407,212 @@ internal sealed class ScreenRelay
             }
 
             var messageType = type.GetString();
-            return Array.IndexOf(AllowedDataMessageTypes, messageType) >= 0;
+            if (messageType is null || Array.IndexOf(AllowedDataMessageTypes, messageType) < 0)
+            {
+                return false;
+            }
+
+            if (!IsTerminalMessageType(messageType))
+            {
+                return true;
+            }
+
+            isTerminal = true;
+            if (!allowTerminal ||
+                payload.Length > MaximumTerminalTextBytes ||
+                !IsValidTerminalText(root, messageType, fromController))
+            {
+                return false;
+            }
+
+            return true;
         }
         catch (JsonException)
         {
             return false;
         }
     }
+
+    private static bool IsValidTerminalText(
+        JsonElement root,
+        string messageType,
+        bool fromController)
+    {
+        if (!root.TryGetProperty("terminalId", out var terminalIdElement) ||
+            terminalIdElement.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var terminalId = terminalIdElement.GetString();
+        if (terminalId is not { Length: 36 } ||
+            !Guid.TryParseExact(terminalId, "D", out _))
+        {
+            return false;
+        }
+
+        if (fromController)
+        {
+            switch (messageType)
+            {
+                case "terminal-start":
+                    return root.TryGetProperty("shell", out var shellElement) &&
+                        shellElement.ValueKind == JsonValueKind.String &&
+                        shellElement.GetString() is "powershell" or "cmd" &&
+                        TryReadBoundedInt(root, "cols", MinimumTerminalColumns, MaximumTerminalColumns, out _) &&
+                        TryReadBoundedInt(root, "rows", MinimumTerminalRows, MaximumTerminalRows, out _);
+                case "terminal-input":
+                    return TryReadTerminalBase64(root, "data", MaximumTerminalInputBytes, out _);
+                case "terminal-close":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        switch (messageType)
+        {
+            case "terminal-output":
+                return root.TryGetProperty("stream", out var streamElement) &&
+                    streamElement.ValueKind == JsonValueKind.String &&
+                    streamElement.GetString() is "stdout" or "stderr" &&
+                    TryReadTerminalBase64(root, "data", MaximumTerminalOutputBytes, out _);
+            case "terminal-exit":
+                if (!root.TryGetProperty("code", out var codeElement) ||
+                    codeElement.ValueKind != JsonValueKind.Number ||
+                    !codeElement.TryGetInt32(out _))
+                {
+                    return false;
+                }
+
+                if (root.TryGetProperty("message", out var exitMessageElement))
+                {
+                    if (exitMessageElement.ValueKind == JsonValueKind.Null)
+                    {
+                        return true;
+                    }
+                    if (exitMessageElement.ValueKind != JsonValueKind.String ||
+                        exitMessageElement.GetString() is not { Length: <= MaximumTerminalMessageChars })
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            case "terminal-error":
+                return root.TryGetProperty("message", out var errorElement) &&
+                    errorElement.ValueKind == JsonValueKind.String &&
+                    errorElement.GetString() is { Length: > 0 and <= MaximumTerminalMessageChars } errorMessage &&
+                    !string.IsNullOrWhiteSpace(errorMessage);
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryReadBoundedInt(
+        JsonElement root,
+        string name,
+        int minimum,
+        int maximum,
+        out int value)
+    {
+        value = 0;
+        return root.TryGetProperty(name, out var element) &&
+            element.ValueKind == JsonValueKind.Number &&
+            element.TryGetInt32(out value) &&
+            value >= minimum &&
+            value <= maximum;
+    }
+
+    private static bool TryReadTerminalBase64(
+        JsonElement root,
+        string name,
+        int maximumRawBytes,
+        out byte[] bytes)
+    {
+        bytes = [];
+        if (!root.TryGetProperty(name, out var element) ||
+            element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var text = element.GetString();
+        if (text is null ||
+            !IsCanonicalTerminalBase64(text) ||
+            text.Length > ((maximumRawBytes + 2) / 3) * 4)
+        {
+            return false;
+        }
+
+        var buffer = new byte[(text.Length / 4) * 3];
+        if (!Convert.TryFromBase64String(text, buffer, out var written) ||
+            written < 1 ||
+            written > maximumRawBytes)
+        {
+            return false;
+        }
+
+        bytes = buffer.AsSpan(0, written).ToArray();
+        return true;
+    }
+
+    private static bool IsCanonicalTerminalBase64(string value)
+    {
+        if (value.Length == 0 || value.Length % 4 != 0)
+        {
+            return false;
+        }
+
+        var padding = 0;
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (character == '=')
+            {
+                if (index < value.Length - 2)
+                {
+                    return false;
+                }
+                padding++;
+                continue;
+            }
+            if (padding > 0)
+            {
+                return false;
+            }
+            if (character is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or
+                (>= '0' and <= '9') or '+' or '/'))
+            {
+                return false;
+            }
+        }
+
+        if (padding > 2)
+        {
+            return false;
+        }
+        if (padding == 0)
+        {
+            return true;
+        }
+
+        // Canonical base64 requires the unused low bits of the final data
+        // character to be zero so every byte sequence has one encoding.
+        var last = TerminalBase64Value(value[value.Length - padding - 1]);
+        return padding == 1 ? (last & 0x03) == 0 : (last & 0x0F) == 0;
+    }
+
+    private static int TerminalBase64Value(char character) =>
+        character switch
+        {
+            >= 'A' and <= 'Z' => character - 'A',
+            >= 'a' and <= 'z' => character - 'a' + 26,
+            >= '0' and <= '9' => character - '0' + 52,
+            '+' => 62,
+            '/' => 63,
+            _ => -1,
+        };
 
     private static async Task RelaySessionAsync(
         Room room,

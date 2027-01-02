@@ -2204,7 +2204,13 @@ api.MapGet("/sessions/{sessionId:guid}/data", async (
         role);
     try
     {
-        await screenRelay.JoinDataAsync(session.Id, role, socket, cancellationToken);
+        // Terminal access reuses the data channel, but only same-account
+        // full-control sessions between two different PCs are eligible.
+        var allowTerminal =
+            !session.TransferOnly &&
+            session.AutoControl &&
+            session.ControllerRequestedFullAccess;
+        await screenRelay.JoinDataAsync(session.Id, role, socket, cancellationToken, allowTerminal);
     }
     catch (InvalidOperationException ex)
     {

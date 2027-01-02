@@ -204,7 +204,8 @@ internal sealed class HostSessionLink : IDisposable
         Guid sessionId,
         Action<SessionDataChannel> attach,
         Action<string> status,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string failureLabel = "File transfer")
     {
         SessionDataChannel? channel = null;
         WebSocket? socket = null;
@@ -240,7 +241,7 @@ internal sealed class HostSessionLink : IDisposable
         {
             CloseQuietly(socket);
             channel?.Dispose();
-            status($"File transfer is unavailable: {ex.Message}");
+            status($"{failureLabel} is unavailable: {ex.Message}");
         }
     }
 

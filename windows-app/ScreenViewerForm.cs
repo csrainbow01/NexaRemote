@@ -24,6 +24,7 @@ internal sealed class ScreenViewerForm : Form
     private readonly bool localPreview;
     private readonly bool localViewOnly;
     private readonly bool startHidden;
+    private readonly bool allowTerminal;
     private readonly string hostLabel;
     private bool closingConfirmed;
     private int receiveStarted;
@@ -70,12 +71,16 @@ internal sealed class ScreenViewerForm : Form
     private long lastMouseMoveSentAt;
     private WebSocket? socket;
     private SessionDataChannel? dataChannel;
+    private Action? dataChannelClosedHandler;
     private FileTransferForm? transferForm;
+    private TerminalForm? terminalForm;
+    private bool pendingTerminalShow;
     private ClipboardFileSync? clipboardSync;
     private bool pendingTransferShow;
     private bool fileTransferUnavailable;
     private FlowLayoutPanel actionsBar = null!;
     private FlatButton fileButton = null!;
+    private FlatButton terminalButton = null!;
     private H264VideoPipeline? h264Pipeline;
     private Bitmap? pendingDecodedFrame;
     private int decodedFramePostQueued;
@@ -108,7 +113,8 @@ internal sealed class ScreenViewerForm : Form
         bool localPreview = false,
         bool localViewOnly = false,
         string? hostLabel = null,
-        bool startHidden = false)
+        bool startHidden = false,
+        bool allowTerminal = false)
     {
         this.api = api;
         this.identity = identity;
@@ -116,13 +122,14 @@ internal sealed class ScreenViewerForm : Form
         this.localPreview = localPreview;
         this.localViewOnly = localViewOnly;
         this.startHidden = startHidden;
+        this.allowTerminal = allowTerminal && !localPreview && !localViewOnly;
         stopToken = stop.Token;
         this.hostLabel = hostLabel ?? (localPreview ? "this PC" : "the Host");
         Text = localPreview
             ? localViewOnly ? "NexaDesk - Local View" : "NexaDesk - Local Desktop"
             : "NexaDesk - Screen View";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(760, 520);
+        MinimumSize = new Size(920, 520);
         ClientSize = new Size(1180, 760);
         BackColor = AppTheme.Canvas;
         Font = AppTheme.Font(9.5f);
@@ -200,7 +207,7 @@ internal sealed class ScreenViewerForm : Form
         {
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             FlowDirection = FlowDirection.LeftToRight,
-            Size = new Size(536, 38),
+            Size = new Size(658, 38),
             WrapContents = false,
         };
         fileButton = new FlatButton
@@ -213,6 +220,16 @@ internal sealed class ScreenViewerForm : Form
             Text = "Files",
         };
         fileButton.Click += (_, _) => ShowFileTransfer();
+        terminalButton = new FlatButton
+        {
+            Glyph = "\uE756",
+            Enabled = false,
+            Margin = new Padding(0, 0, 6, 0),
+            Size = new Size(116, 34),
+            Style = FlatButtonStyle.Secondary,
+            Text = "Terminal",
+        };
+        terminalButton.Click += (_, _) => _ = TryShowTerminalWindow(out _);
         var fitButton = new FlatButton
         {
             Glyph = "\uE9A6",
@@ -248,6 +265,7 @@ internal sealed class ScreenViewerForm : Form
         };
         closeButton.Click += (_, _) => Close();
         actionsBar.Controls.Add(fileButton);
+        actionsBar.Controls.Add(terminalButton);
         actionsBar.Controls.Add(fitButton);
         actionsBar.Controls.Add(actualButton);
         actionsBar.Controls.Add(settingsButton);
@@ -937,6 +955,45 @@ internal sealed class ScreenViewerForm : Form
         return false;
     }
 
+    public async Task<bool> WaitForTerminalReadyAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        if (!allowTerminal || localPreview || localViewOnly)
+        {
+            return false;
+        }
+        var deadline = Environment.TickCount64 + (long)Math.Max(0, timeout.TotalMilliseconds);
+        while (!stop.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            if (controlEnabled && dataChannel is { IsOpen: true })
+            {
+                return true;
+            }
+            if (IsDisposed || Disposing)
+            {
+                return false;
+            }
+
+            var remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                await Task.Delay((int)Math.Min(100, remaining), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
     public async Task<RemotePowerResult> RequestPowerActionAsync(
         RemotePowerAction action,
         TimeSpan timeout,
@@ -1124,6 +1181,14 @@ internal sealed class ScreenViewerForm : Form
                 }
 
                 dataChannel = channel;
+                dataChannelClosedHandler = () => PostToUi(() =>
+                {
+                    if (ReferenceEquals(dataChannel, channel))
+                    {
+                        UpdateTerminalAvailability();
+                    }
+                });
+                channel.Closed += dataChannelClosedHandler;
                 fileTransferUnavailable = false;
                 transferForm = new FileTransferForm(
                     channel,
@@ -1142,6 +1207,7 @@ internal sealed class ScreenViewerForm : Form
                     transferForm.ShowWindow();
                 }
                 fileButton.Enabled = true;
+                UpdateTerminalAvailability();
                 attached.TrySetResult(true);
             });
             if (!posted)
@@ -1183,9 +1249,12 @@ internal sealed class ScreenViewerForm : Form
                 if (!IsDisposed && !Disposing)
                 {
                     fileButton.Enabled = false;
+                    UpdateTerminalAvailability();
                 }
             });
-            SetStatus($"File transfer is unavailable: {ex.Message}");
+            SetStatus(allowTerminal
+                ? $"File transfer and Terminal are unavailable: {ex.Message}"
+                : $"File transfer is unavailable: {ex.Message}");
         }
     }
 
@@ -1198,15 +1267,152 @@ internal sealed class ScreenViewerForm : Form
         clipboardSync?.Dispose();
         clipboardSync = null;
         pendingTransferShow = false;
+        pendingTerminalShow = false;
         fileTransferUnavailable = true;
+        var activeTerminal = terminalForm;
+        terminalForm = null;
+        activeTerminal?.Shutdown();
         transferForm?.Shutdown();
         transferForm = null;
-        dataChannel?.Dispose();
-        dataChannel = null;
+        if (dataChannel is not null)
+        {
+            if (dataChannelClosedHandler is not null)
+            {
+                dataChannel.Closed -= dataChannelClosedHandler;
+                dataChannelClosedHandler = null;
+            }
+            dataChannel.Dispose();
+            dataChannel = null;
+        }
         fileButton.Enabled = false;
+        terminalButton.Enabled = false;
     }
 
     public void ShowTransferWindow() => ShowFileTransfer();
+
+    public bool TryShowTerminalWindow(out string error)
+    {
+        error = string.Empty;
+        if (IsDisposed || Disposing)
+        {
+            error = "The session is closing.";
+            return false;
+        }
+        if (InvokeRequired)
+        {
+            PostToUi(() => TryShowTerminalWindow(out _));
+            return true;
+        }
+        if (!allowTerminal || localPreview || localViewOnly)
+        {
+            error = "Interactive Terminal is only available for another PC with full control.";
+            SetStatus(error);
+            return false;
+        }
+        if (terminalForm is { IsDisposed: false } existing)
+        {
+            existing.ShowWindow();
+            return true;
+        }
+        if (!controlEnabled)
+        {
+            error = "Full control is required for Interactive Terminal. Reconnect with full control before opening Terminal.";
+            SetStatus(error);
+            return false;
+        }
+        if (dataChannel is not { IsOpen: true })
+        {
+            pendingTerminalShow = true;
+            SetStatus("Preparing the terminal connection...");
+            return true;
+        }
+
+        ShowTerminalFormNow();
+        return true;
+    }
+
+    private bool CanUseTerminal =>
+        allowTerminal &&
+        !localPreview &&
+        !localViewOnly &&
+        controlEnabled &&
+        !stop.IsCancellationRequested &&
+        dataChannel is { IsOpen: true };
+
+    private string TerminalUnavailableReason()
+    {
+        if (!allowTerminal || localPreview || localViewOnly)
+        {
+            return "Interactive Terminal is only available for another PC with full control.";
+        }
+        if (!controlEnabled)
+        {
+            return "Full control is required for Interactive Terminal.";
+        }
+        if (dataChannel is null)
+        {
+            return "The terminal connection is not ready yet.";
+        }
+        if (!dataChannel.IsOpen)
+        {
+            return "The data connection was closed.";
+        }
+        return "Interactive Terminal is not available for this session.";
+    }
+
+    private void UpdateTerminalAvailability()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        var canUse = CanUseTerminal;
+        terminalButton.Enabled = canUse;
+        if (!canUse)
+        {
+            pendingTerminalShow = false;
+            terminalForm?.SetAvailability(false, TerminalUnavailableReason());
+            return;
+        }
+
+        terminalForm?.SetAvailability(true, null);
+        if (pendingTerminalShow)
+        {
+            pendingTerminalShow = false;
+            ShowTerminalFormNow();
+        }
+    }
+
+    private void ShowTerminalFormNow()
+    {
+        if (IsDisposed || Disposing || !CanUseTerminal)
+        {
+            return;
+        }
+        if (dataChannel is not { IsOpen: true } channel)
+        {
+            return;
+        }
+        if (terminalForm is { IsDisposed: false } existing)
+        {
+            existing.ShowWindow();
+            return;
+        }
+
+        var form = new TerminalForm(channel, hostLabel);
+        terminalForm = form;
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(terminalForm, form))
+            {
+                terminalForm = null;
+            }
+        };
+        form.SetAvailability(true, null);
+        form.Show();
+        form.Activate();
+    }
 
     public void CloseWithoutPrompt()
     {
@@ -1295,6 +1501,8 @@ internal sealed class ScreenViewerForm : Form
             controlStatus.Text = "Control is ACTIVE · your keyboard and mouse control the Host.";
             viewport.BackColor = Color.FromArgb(127, 29, 29);
         }
+
+        UpdateTerminalAvailability();
     }
 
     private void SendMouseMove(Point location)

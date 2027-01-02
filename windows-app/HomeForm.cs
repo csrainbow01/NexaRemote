@@ -52,6 +52,8 @@ internal sealed class HomeForm : Form
     private Guid? requestedAccountDeviceId;
     private Guid? activeControllerDeviceId;
     private Guid? suppressViewerClosedNoticeSessionId;
+    private bool requestedAccountFullAccess;
+    private bool activeControllerFullAccess;
     private string? powerSessionStartError;
     private bool remotePowerActionInProgress;
     private ScreenViewerForm? accountViewer;
@@ -1101,6 +1103,12 @@ internal sealed class HomeForm : Form
             return;
         }
 
+        if (toolId == MoreToolsCatalog.Terminal)
+        {
+            await OpenTerminalFromHomeAsync();
+            return;
+        }
+
         if (toolId == MoreToolsCatalog.ViewMode)
         {
             await ConnectSelectedDeviceAsync(viewOnly: true);
@@ -1122,8 +1130,6 @@ internal sealed class HomeForm : Form
         var tool = MoreToolsCatalog.Find(toolId);
         var message = toolId switch
         {
-            MoreToolsCatalog.Terminal =>
-                "Interactive Terminal is not available in this build yet. It will be added after file transfer is stable.",
             MoreToolsCatalog.PortForwarding =>
                 "Port Forwarding is not available in this build yet.",
             MoreToolsCatalog.WakeOnLan =>
@@ -1426,9 +1432,107 @@ internal sealed class HomeForm : Form
         }
         requestedAccountSessionId = null;
         requestedAccountDeviceId = null;
+        requestedAccountFullAccess = false;
         hiddenPowerSessions.Remove(pendingId);
         selfSessionModes.Remove(pendingId);
         await EndAccountControllerSessionAsync(pendingId);
+    }
+
+    private async Task OpenTerminalFromHomeAsync()
+    {
+        if (accountViewer is { IsDisposed: false } activeViewer)
+        {
+            activeViewer.BringToFront();
+            if (!activeViewer.TryShowTerminalWindow(out var viewerError))
+            {
+                SetAccountNotice(viewerError, error: true);
+                Form owner = activeViewer.Visible ? activeViewer : this;
+                MessageBox.Show(
+                    owner,
+                    viewerError,
+                    "Terminal",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+            return;
+        }
+
+        if (accountApi is null || accountIdentity is null)
+        {
+            SetAccountNotice("Sign in to use Interactive Terminal with another device.");
+            return;
+        }
+
+        if (selectedDevice is null)
+        {
+            SetAccountNotice("Select a remote device first for Terminal.");
+            NavigateTo(AppPage.Devices);
+            return;
+        }
+
+        var device = FindAccountDevice(selectedDevice.Id) ?? selectedDevice;
+        if (IsCurrentDevice(device) || !IsRemoteDevice(device))
+        {
+            SetAccountNotice("Select another PC registered on this account for Terminal.");
+            return;
+        }
+
+        if (requestedAccountSessionId is not null)
+        {
+            SetAccountNotice("A session is still connecting. Wait for it to finish before starting Terminal.");
+            return;
+        }
+
+        if (activeControllerSessionId is not null)
+        {
+            SetAccountNotice("End the active view session before starting Terminal.");
+            return;
+        }
+
+        if (activeTransferSessionId is not null || activeTransferCancellation is not null ||
+            accountTransferForm is { IsDisposed: false })
+        {
+            SetAccountNotice("End the active File Transfer session before starting Terminal.");
+            return;
+        }
+
+        if (!IsDeviceOnline(device))
+        {
+            SetAccountNotice($"{DisplayDeviceName(device.Name)} is offline. Terminal needs the other PC online.");
+            return;
+        }
+
+        await RequestAccountSessionAsync(device);
+        if (accountViewer is not { IsDisposed: false } startedViewer ||
+            activeControllerSessionId is null ||
+            activeControllerDeviceId != device.Id ||
+            !activeControllerFullAccess)
+        {
+            return;
+        }
+
+        startedViewer.Show();
+        startedViewer.Activate();
+        if (await startedViewer.WaitForTerminalReadyAsync(TimeSpan.FromSeconds(15)))
+        {
+            if (!startedViewer.IsDisposed && !startedViewer.TryShowTerminalWindow(out var readyError))
+            {
+                SetAccountNotice(readyError, error: true);
+            }
+            return;
+        }
+
+        if (!startedViewer.IsDisposed && !accountClosing)
+        {
+            var message = "Interactive Terminal needs full control and an open data connection. Check the other PC and try again.";
+            SetAccountNotice(message, error: true);
+            MessageBox.Show(
+                startedViewer,
+                message,
+                "Terminal",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
     }
 
     private async Task OpenFileTransferFromHomeAsync()
@@ -3318,6 +3422,7 @@ internal sealed class HomeForm : Form
                 : "Starting a view-only session...");
         }
 
+        requestedAccountFullAccess = false;
         try
         {
             var session = await accountApi.RequestSessionAsync(
@@ -3347,6 +3452,7 @@ internal sealed class HomeForm : Form
                 return;
             }
 
+            requestedAccountFullAccess = wantsFullAccess && !selfSession;
             requestedAccountSessionId = session.Id;
             requestedAccountDeviceId = device.Id;
             ReportAccountActionStatus(session.Status == "Approved"
@@ -3615,6 +3721,9 @@ internal sealed class HomeForm : Form
                 activeControllerDeviceId = requestedDeviceId;
                 var isSelfSession = selfSessionModes.TryGetValue(sessionId.Value, out var selfViewOnly);
                 var hideViewer = hiddenPowerSessions.Remove(sessionId.Value);
+                var controllerFullAccess = !isSelfSession && requestedAccountFullAccess;
+                requestedAccountFullAccess = false;
+                activeControllerFullAccess = controllerFullAccess;
                 ReportAccountActionStatus(isSelfSession
                     ? selfViewOnly
                         ? "Local view ready. Opening the preview..."
@@ -3629,7 +3738,8 @@ internal sealed class HomeForm : Form
                     localPreview: isSelfSession,
                     localViewOnly: selfViewOnly,
                     hostLabel: isSelfSession ? "this PC" : "the Host",
-                    startHidden: hideViewer);
+                    startHidden: hideViewer,
+                    allowTerminal: controllerFullAccess && !hideViewer);
                 accountViewer = viewer;
                 viewer.FormClosed += async (_, _) =>
                {
@@ -3656,6 +3766,7 @@ internal sealed class HomeForm : Form
                    {
                        activeControllerSessionId = null;
                        activeControllerDeviceId = null;
+                       activeControllerFullAccess = false;
                    }
                    if (!accountClosing)
                    {
@@ -3685,12 +3796,14 @@ internal sealed class HomeForm : Form
             {
                 requestedAccountSessionId = null;
                 requestedAccountDeviceId = null;
+                requestedAccountFullAccess = false;
                 hiddenPowerSessions.Remove(sessionId.Value);
                 selfSessionModes.Remove(sessionId.Value);
                 if (activeControllerSessionId == sessionId)
                 {
                     activeControllerSessionId = null;
                     activeControllerDeviceId = null;
+                    activeControllerFullAccess = false;
                     accountViewer?.CloseWithoutPrompt();
                 }
                 ReportAccountActionStatus(
@@ -3702,6 +3815,7 @@ internal sealed class HomeForm : Form
             {
                 requestedAccountSessionId = null;
                 requestedAccountDeviceId = null;
+                requestedAccountFullAccess = false;
                 hiddenPowerSessions.Remove(sessionId.Value);
                 selfSessionModes.Remove(sessionId.Value);
                 ReportAccountActionStatus("The session request expired before it was approved.", error: true);
@@ -3712,6 +3826,7 @@ internal sealed class HomeForm : Form
         {
             requestedAccountSessionId = null;
             requestedAccountDeviceId = null;
+            requestedAccountFullAccess = false;
             if (sessionId is { } failedSessionId)
             {
                 hiddenPowerSessions.Remove(failedSessionId);
@@ -3773,6 +3888,8 @@ internal sealed class HomeForm : Form
         var identity = accountIdentity;
         var autoControl = grantFullAccess && !selfSession;
         var viewOnly = !grantFullAccess && !selfSession;
+        var allowTerminal = grantFullAccess && !selfSession && !transferOnly;
+        var preferences = AppPreferences.LoadOrDefault();
         var notice = new HostScreenShareForm(
             controllerName,
             cancellation.Cancel,
@@ -3787,7 +3904,9 @@ internal sealed class HomeForm : Form
             viewOnly,
             startHidden: !selfSession,
             localSession: selfSession,
-            allowPowerActions: grantFullAccess && !selfSession);
+            allowPowerActions: grantFullAccess && !selfSession,
+            allowTerminal: allowTerminal,
+            allowFileTransfer: preferences.AllowFileTransferDuringRemoteSupport);
         using var noticeScope = notice;
         if (selfSession)
         {
@@ -3818,10 +3937,19 @@ internal sealed class HomeForm : Form
                 },
                 sessionCancellation.Token);
             notice.AttachConnection(connection);
-            var preferences = AppPreferences.LoadOrDefault();
-            if (preferences.AllowFileTransferDuringRemoteSupport)
+            if (preferences.AllowFileTransferDuringRemoteSupport || allowTerminal)
             {
-                _ = link.AttachDataAsync(api, identity, sessionId, notice.AttachDataChannel, notice.SetFileStatus, sessionCancellation.Token);
+                // Terminal needs the data channel even when file transfer is
+                // turned off; AttachDataChannel keeps the file transfer UI
+                // disabled in that case.
+                _ = link.AttachDataAsync(
+                    api,
+                    identity,
+                    sessionId,
+                    notice.AttachDataChannel,
+                    notice.SetFileStatus,
+                    sessionCancellation.Token,
+                    preferences.AllowFileTransferDuringRemoteSupport ? "File transfer" : "Terminal");
             }
             else
             {
@@ -4157,6 +4285,8 @@ internal sealed class HomeForm : Form
         }
         shutdownStarted = true;
         accountClosing = true;
+        requestedAccountFullAccess = false;
+        activeControllerFullAccess = false;
         accountSessionTimer.Stop();
         var controllerSessionId = activeControllerSessionId ?? requestedAccountSessionId;
         var transferSessionId = activeTransferSessionId;
@@ -4229,6 +4359,8 @@ internal sealed class HomeForm : Form
     }
     private void CleanupOnClosed()
     {
+        requestedAccountFullAccess = false;
+        activeControllerFullAccess = false;
         accountSessionTimer.Stop();
         accountSessionTimer.Dispose();
         applicationMenu.Dispose();

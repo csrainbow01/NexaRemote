@@ -288,6 +288,398 @@ async function exerciseDataChannel(hostSocket, controllerSocket, label) {
   }
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function terminalPayload(type, terminalId, fields = {}) {
+  return Buffer.from(JSON.stringify({ type, terminalId, ...fields }));
+}
+
+function terminalStartPayload(
+  terminalId,
+  shell = "powershell",
+  cols = 120,
+  rows = 40,
+) {
+  return terminalPayload("terminal-start", terminalId, { shell, cols, rows });
+}
+
+async function openSessionPair({
+  sessionId,
+  endpoint,
+  host,
+  controller,
+  token,
+  apiPrefix = "/api",
+}) {
+  async function socketUrl(role, identity) {
+    const challenge = await request(`${apiPrefix}/challenges`, "POST", undefined, token);
+    const fingerprint = identity.fingerprint;
+    const signature = signProof(
+      identity,
+      `${endpoint}-connect`,
+      challenge,
+      `${sessionId.replaceAll("-", "")}|${role}|${fingerprint}`,
+    );
+    return `${apiPrefix}/sessions/${sessionId}/${endpoint}?role=${role}&fingerprint=${fingerprint}` +
+      `&challengeId=${challenge.id}&signature=${encodeURIComponent(signature)}`;
+  }
+
+  const hostSocket = await openLocalWebSocket(await socketUrl("host", host.identity), token);
+  try {
+    const controllerSocket = await openLocalWebSocket(
+      await socketUrl("controller", controller.identity),
+      token,
+    );
+    return { hostSocket, controllerSocket };
+  } catch (error) {
+    hostSocket.close();
+    throw error;
+  }
+}
+
+async function expectDataRelayRejected({
+  hostSocket,
+  controllerSocket,
+  fromHost = false,
+  payload,
+  label,
+}) {
+  const sender = fromHost ? hostSocket : controllerSocket;
+  sender.sendFrame(0x1, payload);
+  await expectSocketClosed(controllerSocket, 3000, `${label} Controller data endpoint`);
+  await expectSocketClosed(hostSocket, 3000, `${label} Host data endpoint`);
+}
+
+async function exerciseEligibleTerminalRelay({
+  session,
+  host,
+  controller,
+  token,
+  label,
+}) {
+  const terminalId = crypto.randomUUID();
+  let hostData = null;
+  let controllerData = null;
+  let hostScreen = null;
+  let controllerScreen = null;
+
+  async function expectRelay(sender, receiver, payload, description) {
+    sender.sendFrame(0x1, payload);
+    const frame = await receiver.receiveFrame();
+    if (frame.opcode !== 0x1 || !frame.payload.equals(payload)) {
+      throw new Error(`${label}: ${description} was not relayed.`);
+    }
+  }
+
+  try {
+    ({ hostSocket: hostData, controllerSocket: controllerData } = await openSessionPair({
+      sessionId: session.id,
+      endpoint: "data",
+      host,
+      controller,
+      token,
+    }));
+
+    // Terminal traffic is only relayed while the paired screen room exists
+    // and full control is enabled; non-terminal data is unaffected.
+    controllerData.sendFrame(0x1, terminalStartPayload(terminalId));
+    await expectNoFrame(hostData, 400, `${label} terminal start without a screen room`);
+    const ping = Buffer.from(JSON.stringify({ type: "data-ping" }));
+    controllerData.sendFrame(0x1, ping);
+    const relayedPing = await hostData.receiveFrame();
+    if (relayedPing.opcode !== 0x1 || !relayedPing.payload.equals(ping)) {
+      throw new Error(`${label}: non-terminal data was not relayed without a screen room.`);
+    }
+
+    ({ hostSocket: hostScreen, controllerSocket: controllerScreen } = await openSessionPair({
+      sessionId: session.id,
+      endpoint: "screen",
+      host,
+      controller,
+      token,
+    }));
+    await expectControlState(hostScreen, true, `${label} Host initial control`);
+    await expectControlState(controllerScreen, true, `${label} Controller initial control`);
+
+    // Once full control is active, the same data pair carries every valid
+    // Controller-to-Host and Host-to-Controller terminal message, including
+    // boundary sizes for columns, rows, input bytes, output bytes, and text.
+    await expectRelay(
+      controllerData,
+      hostData,
+      terminalStartPayload(terminalId, "powershell", 20, 5),
+      "terminal-start at minimum bounds",
+    );
+    const secondTerminalId = crypto.randomUUID();
+    await expectRelay(
+      controllerData,
+      hostData,
+      terminalStartPayload(secondTerminalId, "cmd", 500, 200),
+      "terminal-start at maximum bounds",
+    );
+    await expectRelay(
+      controllerData,
+      hostData,
+      terminalPayload("terminal-input", terminalId, {
+        data: Buffer.alloc(8192, 0x41).toString("base64"),
+      }),
+      "terminal-input at maximum raw byte length",
+    );
+    await expectRelay(
+      controllerData,
+      hostData,
+      terminalPayload("terminal-close", secondTerminalId),
+      "terminal-close",
+    );
+    await expectRelay(
+      hostData,
+      controllerData,
+      terminalPayload("terminal-output", terminalId, {
+        stream: "stdout",
+        data: Buffer.alloc(32768, 0x42).toString("base64"),
+      }),
+      "terminal-output stdout at maximum raw byte length",
+    );
+    await expectRelay(
+      hostData,
+      controllerData,
+      terminalPayload("terminal-output", terminalId, {
+        stream: "stderr",
+        data: Buffer.from("warning: UTF-8 \u2713\n").toString("base64"),
+      }),
+      "terminal-output stderr",
+    );
+    await expectRelay(
+      hostData,
+      controllerData,
+      terminalPayload("terminal-exit", terminalId, { code: 0, message: null }),
+      "terminal-exit with a null message",
+    );
+    await expectRelay(
+      hostData,
+      controllerData,
+      terminalPayload("terminal-exit", secondTerminalId, {
+        code: -1,
+        message: "x".repeat(400),
+      }),
+      "terminal-exit with a maximum-length message",
+    );
+    await expectRelay(
+      hostData,
+      controllerData,
+      terminalPayload("terminal-error", secondTerminalId, {
+        message: "e".repeat(400),
+      }),
+      "terminal-error with a maximum-length message",
+    );
+
+    // Turning off full control drops terminal messages in both directions
+    // without closing the data channel; turning control back on resumes them.
+    hostScreen.sendFrame(0x1, Buffer.from(JSON.stringify({ type: "control", enabled: false })));
+    await expectControlState(hostScreen, false, `${label} Host control revocation`);
+    await expectControlState(controllerScreen, false, `${label} Controller control revocation`);
+    controllerData.sendFrame(0x1, terminalPayload("terminal-input", terminalId, {
+      data: Buffer.from("whoami\r\n").toString("base64"),
+    }));
+    await expectNoFrame(hostData, 400, `${label} Controller terminal input while control is off`);
+    hostData.sendFrame(0x1, terminalPayload("terminal-output", terminalId, {
+      stream: "stdout",
+      data: Buffer.from("blocked\r\n").toString("base64"),
+    }));
+    await expectNoFrame(controllerData, 400, `${label} Host terminal output while control is off`);
+    const alivePing = Buffer.from(JSON.stringify({ type: "data-ping" }));
+    hostData.sendFrame(0x1, alivePing);
+    const relayedAlivePing = await controllerData.receiveFrame();
+    if (relayedAlivePing.opcode !== 0x1 || !relayedAlivePing.payload.equals(alivePing)) {
+      throw new Error(`${label}: non-terminal data was not relayed while control was off.`);
+    }
+    hostScreen.sendFrame(0x1, Buffer.from(JSON.stringify({ type: "control", enabled: true })));
+    await expectControlState(hostScreen, true, `${label} Host control re-enable`);
+    await expectControlState(controllerScreen, true, `${label} Controller control re-enable`);
+    await expectRelay(
+      controllerData,
+      hostData,
+      terminalPayload("terminal-input", terminalId, {
+        data: Buffer.from("dir\r\n").toString("base64"),
+      }),
+      "terminal-input after control was re-enabled",
+    );
+
+    controllerData.close();
+    hostData.close();
+    controllerData = null;
+    hostData = null;
+    await delay(150);
+
+    const rejectionCases = [
+      {
+        label: "terminal-start invalid shell",
+        payload: terminalStartPayload(crypto.randomUUID(), "bash"),
+      },
+      {
+        label: "terminal-start columns below minimum",
+        payload: terminalStartPayload(crypto.randomUUID(), "powershell", 19, 40),
+      },
+      {
+        label: "terminal-start rows above maximum",
+        payload: terminalStartPayload(crypto.randomUUID(), "cmd", 80, 201),
+      },
+      {
+        label: "terminal-close invalid terminal id",
+        payload: terminalPayload("terminal-close", "not-a-guid"),
+      },
+      {
+        label: "Host terminal-start wrong direction",
+        fromHost: true,
+        payload: terminalStartPayload(crypto.randomUUID()),
+      },
+      {
+        label: "Controller terminal-output wrong direction",
+        payload: terminalPayload("terminal-output", crypto.randomUUID(), {
+          stream: "stdout",
+          data: Buffer.from("nope").toString("base64"),
+        }),
+      },
+      {
+        label: "terminal-input unpadded base64",
+        payload: terminalPayload("terminal-input", crypto.randomUUID(), { data: "YQ" }),
+      },
+      {
+        label: "terminal-input misplaced base64 padding",
+        payload: terminalPayload("terminal-input", crypto.randomUUID(), { data: "YQ==YQ==" }),
+      },
+      {
+        label: "terminal-input non-zero base64 padding bits",
+        payload: terminalPayload("terminal-input", crypto.randomUUID(), { data: "AB==" }),
+      },
+      {
+        label: "terminal-input oversized raw payload",
+        payload: terminalPayload("terminal-input", crypto.randomUUID(), {
+          data: Buffer.alloc(8193, 0x41).toString("base64"),
+        }),
+      },
+      {
+        label: "terminal-output invalid stream",
+        fromHost: true,
+        payload: terminalPayload("terminal-output", crypto.randomUUID(), {
+          stream: "console",
+          data: Buffer.from("nope").toString("base64"),
+        }),
+      },
+      {
+        label: "terminal-output oversized raw payload",
+        fromHost: true,
+        payload: terminalPayload("terminal-output", crypto.randomUUID(), {
+          stream: "stdout",
+          data: Buffer.alloc(32769, 0x42).toString("base64"),
+        }),
+      },
+      {
+        label: "terminal-exit non-integer code",
+        fromHost: true,
+        payload: terminalPayload("terminal-exit", crypto.randomUUID(), {
+          code: 1.5,
+          message: null,
+        }),
+      },
+      {
+        label: "terminal-exit oversized message",
+        fromHost: true,
+        payload: terminalPayload("terminal-exit", crypto.randomUUID(), {
+          code: 0,
+          message: "x".repeat(401),
+        }),
+      },
+      {
+        label: "terminal-error blank message",
+        fromHost: true,
+        payload: terminalPayload("terminal-error", crypto.randomUUID(), { message: "   " }),
+      },
+      {
+        label: "terminal-error oversized message",
+        fromHost: true,
+        payload: terminalPayload("terminal-error", crypto.randomUUID(), {
+          message: "e".repeat(401),
+        }),
+      },
+      {
+        label: "terminal-error excessive JSON depth",
+        fromHost: true,
+        payload: Buffer.from(JSON.stringify({
+          type: "terminal-error",
+          terminalId: crypto.randomUUID(),
+          message: "valid",
+          extra: {
+            level1: {
+              level2: {
+                level3: {
+                  level4: {
+                    level5: {
+                      level6: {
+                        level7: { level8: "deep" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        })),
+      },
+      {
+        label: "terminal text over size limit",
+        fromHost: true,
+        payload: Buffer.from(JSON.stringify({
+          type: "terminal-output",
+          terminalId: crypto.randomUUID(),
+          stream: "stdout",
+          data: Buffer.alloc(32768, 0x43).toString("base64"),
+          pad: "p".repeat(8000),
+        })),
+      },
+      {
+        label: "unlisted terminal message type",
+        payload: Buffer.from(JSON.stringify({
+          type: "terminal-resize",
+          terminalId: crypto.randomUUID(),
+          cols: 80,
+          rows: 24,
+        })),
+      },
+    ];
+
+    for (const rejection of rejectionCases) {
+      const pair = await openSessionPair({
+        sessionId: session.id,
+        endpoint: "data",
+        host,
+        controller,
+        token,
+      });
+      try {
+        await expectDataRelayRejected({
+          hostSocket: pair.hostSocket,
+          controllerSocket: pair.controllerSocket,
+          fromHost: rejection.fromHost === true,
+          payload: rejection.payload,
+          label: `${label} ${rejection.label}`,
+        });
+      } finally {
+        pair.controllerSocket.close();
+        pair.hostSocket.close();
+      }
+      await delay(150);
+    }
+  } finally {
+    controllerData?.close();
+    hostData?.close();
+    controllerScreen?.close();
+    hostScreen?.close();
+  }
+}
+
 async function exerciseP0Relay(hostSocket, controllerSocket, label) {
   async function expectRelay(sender, receiver, message, direction) {
     const payload = Buffer.from(JSON.stringify(message));
@@ -706,6 +1098,29 @@ async function run() {
   if (activeAccountSessions.some((entry) => entry.id === viewOnlySession.id)) {
     throw new Error("A same-account session leaked into the Remote Support active list.");
   }
+  const viewOnlyRateWindowStartedAt = Date.now();
+  {
+    // A view-only session shares the data channel for file transfer but is
+    // never eligible for Terminal; a terminal message ends the data relay.
+    const pair = await openSessionPair({
+      sessionId: viewOnlySession.id,
+      endpoint: "data",
+      host,
+      controller,
+      token: login.accessToken,
+    });
+    try {
+      await expectDataRelayRejected({
+        hostSocket: pair.hostSocket,
+        controllerSocket: pair.controllerSocket,
+        payload: terminalStartPayload(crypto.randomUUID()),
+        label: "View-only session",
+      });
+    } finally {
+      pair.controllerSocket.close();
+      pair.hostSocket.close();
+    }
+  }
   const viewOnlyEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
   const viewOnlyEndResource =
     `${viewOnlySession.id.replaceAll("-", "")}|controller|${controllerFingerprint}`;
@@ -878,6 +1293,27 @@ async function run() {
   if (replacedSelfSession.status !== "Ended") {
     throw new Error("The previous self-session was not ended on reconnect.");
   }
+  {
+    // Self-sessions connect a PC to itself and must never expose a Terminal.
+    const pair = await openSessionPair({
+      sessionId: secondSelfSession.id,
+      endpoint: "data",
+      host,
+      controller: host,
+      token: login.accessToken,
+    });
+    try {
+      await expectDataRelayRejected({
+        hostSocket: pair.hostSocket,
+        controllerSocket: pair.controllerSocket,
+        payload: terminalStartPayload(crypto.randomUUID()),
+        label: "Self-session",
+      });
+    } finally {
+      pair.controllerSocket.close();
+      pair.hostSocket.close();
+    }
+  }
   const selfEndChallenge = await request("/api/challenges", "POST", undefined, login.accessToken);
   await request(
     `/api/sessions/${secondSelfSession.id}/end?fingerprint=${hostFingerprint}`,
@@ -1013,6 +1449,12 @@ async function run() {
       login.accessToken,
     );
     await exerciseDataChannel(transferHostSocket, transferControllerSocket, "Transfer-only session");
+    await expectDataRelayRejected({
+      hostSocket: transferHostSocket,
+      controllerSocket: transferControllerSocket,
+      payload: terminalStartPayload(crypto.randomUUID()),
+      label: "Transfer-only session",
+    });
   } finally {
     transferControllerSocket?.close();
     transferHostSocket?.close();
@@ -1241,6 +1683,15 @@ async function run() {
       login.accessToken,
     );
     await exerciseDataChannel(dataHostSocket, dataControllerSocket, "Account support session");
+    // Support-code sessions grant automatic control for same-account devices,
+    // but they were not requested with Controller full access, so Terminal
+    // messages are rejected even while the data channel is open.
+    await expectDataRelayRejected({
+      hostSocket: dataHostSocket,
+      controllerSocket: dataControllerSocket,
+      payload: terminalStartPayload(crypto.randomUUID()),
+      label: "Account support-code session",
+    });
 
     // A power request is only valid from the Controller. The relay must end a
     // session whose Host tries to send one instead of forwarding it.
@@ -1467,6 +1918,14 @@ async function run() {
         await guestDataUrl("controller", controller.identity),
       );
       await exerciseDataChannel(dataHostSocket, dataControllerSocket, "Guest session");
+      // Guest sessions keep manual Host-granted control and are not eligible
+      // for Terminal even after the Host enables control.
+      await expectDataRelayRejected({
+        hostSocket: dataHostSocket,
+        controllerSocket: dataControllerSocket,
+        payload: terminalStartPayload(crypto.randomUUID()),
+        label: "Guest support session",
+      });
 
       // The relay must reject a power result whose message exceeds the decoded
       // character limit and close the session instead of forwarding it.
@@ -1516,7 +1975,69 @@ async function run() {
   }
 
   await testGuestSupport();
-  console.log("PASS: email account flow with refresh-token rotation, automatic same-account session approval, automatic full-control state for same-account support, view-only full-access marking, guest login-free support with manual control, Google OAuth configuration status, signed device enrollment, presence heartbeat and session participant presence refresh, code authorization, screen-frame relay, P0 protocol/feedback/probe/input-rate/power-request/power-result relay for same-account and guest sessions, control-disabled power-request filtering and server-side power-result relay, invalid oversized power-result rejection, wrong-direction power-request rejection, file-transfer data relay including chunk acknowledgements, clipboard batches, and data-channel keepalive for same-account and guest sessions, session end, and code invalidation/refresh.");
+
+  // The core flow above consumes most of the per-minute challenge budget and
+  // all /api/sessions permits for the current fixed window. Wait for a fresh
+  // window before exercising the full Terminal relay matrix.
+  const terminalRateWindowDelayMs = 62000 - (Date.now() - viewOnlyRateWindowStartedAt);
+  if (terminalRateWindowDelayMs > 0) {
+    await delay(terminalRateWindowDelayMs);
+  }
+
+  const terminalSessionChallenge = await request(
+    "/api/challenges",
+    "POST",
+    undefined,
+    login.accessToken,
+  );
+  const terminalSession = await request("/api/sessions", "POST", {
+    hostDeviceId: hostId,
+    controllerFingerprint,
+    fullAccess: true,
+    challengeId: terminalSessionChallenge.id,
+    signature: signProof(
+      controller.identity,
+      "session-request",
+      terminalSessionChallenge,
+      `${viewOnlyResource}|full:1`,
+    ),
+  }, login.accessToken, 202);
+  if (terminalSession.status !== "Approved") {
+    throw new Error("A same-account full-control session was not approved for Terminal relay tests.");
+  }
+  try {
+    await exerciseEligibleTerminalRelay({
+      session: terminalSession,
+      host,
+      controller,
+      token: login.accessToken,
+      label: "Full-control account session",
+    });
+  } finally {
+    const terminalEndChallenge = await request(
+      "/api/challenges",
+      "POST",
+      undefined,
+      login.accessToken,
+    );
+    await request(
+      `/api/sessions/${terminalSession.id}/end?fingerprint=${hostFingerprint}`,
+      "POST",
+      {
+        role: "host",
+        challengeId: terminalEndChallenge.id,
+        signature: signProof(
+          host.identity,
+          "session-end",
+          terminalEndChallenge,
+          `${terminalSession.id.replaceAll("-", "")}|host|${hostFingerprint}`,
+        ),
+      },
+      login.accessToken,
+    );
+  }
+  console.log("PASS terminal relay allowlist, direction, payload bounds, control-off drop, and ineligible-session rejection");
+  console.log("PASS: email account flow with refresh-token rotation, automatic same-account session approval, automatic full-control state for same-account support, view-only full-access marking, guest login-free support with manual control, Google OAuth configuration status, signed device enrollment, presence heartbeat and session participant presence refresh, code authorization, screen-frame relay, P0 protocol/feedback/probe/input-rate/power-request/power-result relay for same-account and guest sessions, control-disabled power-request filtering and server-side power-result relay, invalid oversized power-result rejection, wrong-direction power-request rejection, terminal-start/input/close/output/exit/error relay with strict base64 and bounds for eligible full-control sessions, Terminal drop without a screen room or while control is off, Terminal rejection for view-only, self-session, transfer-only, support-code, and guest sessions, file-transfer data relay including chunk acknowledgements, clipboard batches, and data-channel keepalive for same-account and guest sessions, session end, and code invalidation/refresh.");
 }
 
 run().catch((error) => {
